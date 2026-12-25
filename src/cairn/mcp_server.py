@@ -65,8 +65,9 @@ def build_server(http: httpx.Client):
         parts = [f"query_id: {data['query_id']}"]
         for h in data["hits"]:
             c = h["citation"]
+            note = f"\n(includes AI-generated image description by {', '.join(h['generated_by'])})" if h.get("generated_by") else ""
             parts.append(
-                f"[{h['rank']}] {_fmt_citation(c)}\n(doc_id={c['doc_id']}, chunk_id={c['chunk_id']}, score={h['score']:.3f})\n{h['text']}"
+                f"[{h['rank']}] {_fmt_citation(c)}\n(doc_id={c['doc_id']}, chunk_id={c['chunk_id']}, score={h['score']:.3f}){note}\n{h['text']}"
             )
         return "\n\n---\n\n".join(parts)
 

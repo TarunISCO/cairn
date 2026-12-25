@@ -29,6 +29,10 @@ class DocumentPatch(BaseModel):
     title: str | None = None
 
 
+class ReprocessIn(BaseModel):
+    options: dict[str, Any] | None = Field(default=None, description="Ingestion option overrides; omitted keys keep current values")
+
+
 class FeedbackIn(BaseModel):
     query_id: str
     rating: int = Field(description="+1 helpful, -1 not helpful")
@@ -104,6 +108,18 @@ def _parse_list(value: str | None) -> list[str] | None:
     return [v.strip() for v in value.split(",") if v.strip()]
 
 
+def _parse_options(value: str | None) -> dict[str, Any] | None:
+    if value is None or not value.strip():
+        return None
+    try:
+        opts = json.loads(value)
+    except json.JSONDecodeError as exc:
+        raise HTTPException(400, f"options must be a JSON object ({exc.msg})") from exc
+    if not isinstance(opts, dict):
+        raise HTTPException(400, "options must be a JSON object")
+    return opts
+
+
 # ---------------------------------------------------------------- app factory
 def create_app(service: RetrievalService | None = None, settings: Settings | None = None) -> FastAPI:
     @asynccontextmanager
@@ -173,15 +189,20 @@ def create_app(service: RetrievalService | None = None, settings: Settings | Non
         title: Annotated[str | None, Form()] = None,
         external_id: Annotated[str | None, Form(description="Your stable id; re-uploading replaces the document")] = None,
         metadata: Annotated[str | None, Form(description="JSON object, filterable at query time")] = None,
+        options: Annotated[
+            str | None,
+            Form(description='JSON object of ingestion options, e.g. {"images": "describe", "ocr": "auto"}; see GET /v1/settings/ingestion'),
+        ] = None,
         wait: Annotated[bool, Query(description="Process synchronously and return the final status")] = False,
     ):
         data = await file.read()
         meta = json.loads(metadata) if metadata else None
         if meta is not None and not isinstance(meta, dict):
             raise HTTPException(400, "metadata must be a JSON object")
+        opts = _parse_options(options)
         doc, needs = svc.create_document(
             principal, file.filename or "document", data, content_type=file.content_type, acl=_parse_list(acl),
-            title=title, external_id=external_id, metadata=meta,
+            title=title, external_id=external_id, metadata=meta, options=opts,
         )
         if not needs:
             return doc
@@ -207,6 +228,28 @@ def create_app(service: RetrievalService | None = None, settings: Settings | Non
     @app.delete("/v1/documents/{doc_id}", tags=["documents"], status_code=204)
     def delete_document(svc: Svc, principal: User, doc_id: str):
         svc.delete_document(principal, doc_id)
+
+    @app.post("/v1/documents/{doc_id}/reprocess", tags=["documents"], status_code=202, response_model=DocumentInfo)
+    async def reprocess_document(
+        svc: Svc, principal: User, doc_id: str, background: BackgroundTasks, body: ReprocessIn | None = None,
+        wait: Annotated[bool, Query(description="Process synchronously and return the final status")] = False,
+    ):
+        doc = svc.reprocess_document(principal, doc_id, body.options if body else None)
+        if wait:
+            from starlette.concurrency import run_in_threadpool
+
+            return await run_in_threadpool(svc.process_document, principal.tenant_id, doc.id, True)
+        background.add_task(svc.process_document, principal.tenant_id, doc.id, True)
+        return doc
+
+    # ------------------------------------------------------------ ingestion settings
+    @app.get("/v1/settings/ingestion", tags=["settings"])
+    def get_ingestion_settings(svc: Svc, principal: User):
+        return svc.ingestion_settings(principal)
+
+    @app.put("/v1/settings/ingestion", tags=["settings"])
+    def put_ingestion_settings(svc: Svc, principal: Admin, body: dict[str, Any]):
+        return svc.set_tenant_ingestion_defaults(principal, body)
 
     @app.get("/v1/documents/{doc_id}/chunks", tags=["documents"])
     def document_chunks(svc: Svc, principal: User, doc_id: str, start: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=500)):

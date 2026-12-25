@@ -13,19 +13,22 @@ from cairn.config import Settings
 from cairn.index.qdrant_store import QdrantStore
 from cairn.index.sparse import encode_document, encode_query
 from cairn.ingestion import chunk_document, detect_extension, parse_document
+from cairn.ingestion.figures import apply_image_options
 from cairn.metadata import MetadataStore
 from cairn.models import (
+    CHUNK_PRESETS,
     AnswerRequest,
     AnswerResponse,
     Citation,
     DocumentInfo,
     EvalRequest,
+    IngestionOptions,
     Principal,
     SearchHit,
     SearchRequest,
     SearchResponse,
 )
-from cairn.providers import LLM, Embedder, Reranker, build_embedder, build_llm, build_reranker
+from cairn.providers import LLM, Embedder, Reranker, VisionModel, build_embedder, build_llm, build_reranker, build_vision
 
 log = logging.getLogger("cairn")
 
@@ -47,6 +50,15 @@ class PermissionDenied(Exception):
 
 class NotFound(Exception):
     pass
+
+
+def _ocr_available() -> bool:
+    try:
+        import pymupdf
+
+        return bool(pymupdf.get_tessdata())
+    except Exception:
+        return False
 
 
 def normalize_acl(acl: list[str] | None) -> list[str]:
@@ -73,6 +85,7 @@ class RetrievalService:
         llm: LLM | None = None,
         reranker: Reranker | None = None,
         build_missing_providers: bool = True,
+        vision: VisionModel | None = None,
     ):
         self.s = settings
         settings.data_dir.mkdir(parents=True, exist_ok=True)
@@ -80,6 +93,8 @@ class RetrievalService:
         self.embedder = embedder or build_embedder(settings)
         self.llm = llm if (llm is not None or not build_missing_providers) else build_llm(settings)
         self.reranker = reranker if (reranker is not None or not build_missing_providers) else build_reranker(settings, self.llm)
+        self.vision = vision if (vision is not None or not build_missing_providers) else build_vision(settings)
+        IngestionOptions.resolve(settings.ingestion_defaults)  # fail fast on invalid CAIRN_INGESTION_DEFAULTS
         self.store = QdrantStore(settings, self.embedder.name, self.embedder.dim)
         self.meta = MetadataStore(settings.metadata_db_path)
 
@@ -93,9 +108,39 @@ class RetrievalService:
             "embedding_dim": self.embedder.dim,
             "llm": self.llm.name if self.llm else None,
             "reranker": self.reranker.name if self.reranker else None,
+            "vision": self.vision.name if self.vision else None,
             "collection": self.store.collection,
             "qdrant": self.s.qdrant_url or self.s.qdrant_location or "embedded",
         }
+
+    # ------------------------------------------------------------------ ingestion settings
+    def ingestion_capabilities(self) -> dict[str, Any]:
+        return {"vision": self.vision.name if self.vision else None, "ocr": _ocr_available()}
+
+    def tenant_ingestion_defaults(self, principal: Principal) -> dict[str, Any]:
+        tenant = self.meta.get_tenant(principal.tenant_id) or {}
+        return tenant.get("ingestion_defaults") or {}
+
+    def ingestion_settings(self, principal: Principal) -> dict[str, Any]:
+        tenant = self.tenant_ingestion_defaults(principal)
+        return {
+            "effective": IngestionOptions.resolve(self.s.ingestion_defaults, tenant).model_dump(),
+            "tenant_overrides": tenant,
+            "system_defaults": IngestionOptions.resolve(self.s.ingestion_defaults).model_dump(),
+            "capabilities": self.ingestion_capabilities(),
+            "schema": IngestionOptions.model_json_schema(),
+        }
+
+    def set_tenant_ingestion_defaults(self, principal: Principal, overrides: dict[str, Any]) -> dict[str, Any]:
+        if principal.role != "admin":
+            raise PermissionDenied("admin key required")
+        clean = {k: v for k, v in (overrides or {}).items() if v is not None}
+        IngestionOptions.resolve(self.s.ingestion_defaults, clean)  # validates
+        self.meta.set_tenant_ingestion_defaults(principal.tenant_id, clean)
+        return self.ingestion_settings(principal)
+
+    def effective_options(self, principal: Principal, overrides: dict[str, Any] | None = None) -> IngestionOptions:
+        return IngestionOptions.resolve(self.s.ingestion_defaults, self.tenant_ingestion_defaults(principal), overrides)
 
     # ------------------------------------------------------------------ documents
     def _doc_dir(self, tenant_id: str, doc_id: str) -> Path:
@@ -114,6 +159,7 @@ class RetrievalService:
         title: str | None = None,
         external_id: str | None = None,
         metadata: dict[str, Any] | None = None,
+        options: dict[str, Any] | IngestionOptions | None = None,
     ) -> tuple[DocumentInfo, bool]:
         """Register (or replace) a document and store the original. Returns (doc, needs_processing)."""
         if not principal.can_write():
@@ -125,12 +171,15 @@ class RetrievalService:
         if not data:
             raise ValueError("empty file")
         acl_n = normalize_acl(acl)
+        overrides = options.model_dump() if isinstance(options, IngestionOptions) else options
+        opts = self.effective_options(principal, overrides)
         sha = hashlib.sha256(data).hexdigest()
         tenant = principal.tenant_id
         existing = self.meta.get_document_by_external_id(tenant, external_id) if external_id else None
 
         if existing:
-            if existing.sha256 == sha and existing.status == "ready":
+            same_options = IngestionOptions.resolve(existing.options) == opts if existing.options else False
+            if existing.sha256 == sha and existing.status == "ready" and same_options:
                 changes: dict[str, Any] = {}
                 if existing.acl != acl_n:
                     changes["acl"] = acl_n
@@ -146,13 +195,14 @@ class RetrievalService:
             doc = self.meta.update_document(
                 tenant, doc_id, filename=filename, content_type=content_type, sha256=sha, acl=acl_n,
                 metadata=metadata if metadata is not None else existing.metadata,
-                title=title or existing.title, status="pending", error=None,
+                title=title or existing.title, status="pending", error=None, options=opts.model_dump(),
             )
         else:
             doc_id = "d_" + uuid.uuid4().hex[:16]
             doc = self.meta.insert_document(
                 {"id": doc_id, "tenant_id": tenant, "external_id": external_id, "title": title or Path(filename).stem,
-                 "filename": filename, "content_type": content_type, "sha256": sha, "acl": acl_n, "metadata": metadata or {}}
+                 "filename": filename, "content_type": content_type, "sha256": sha, "acl": acl_n, "metadata": metadata or {},
+                 "options": opts.model_dump()}
             )
         ddir = self._doc_dir(tenant, doc_id)
         if ddir.exists():
@@ -168,18 +218,27 @@ class RetrievalService:
         self.meta.update_document(tenant_id, doc_id, status="processing")
         t0 = time.perf_counter()
         try:
+            opts = IngestionOptions.resolve(self.s.ingestion_defaults, doc.options)
             ddir = self._doc_dir(tenant_id, doc_id)
             source = next(ddir.glob("source.*"))
-            parsed = parse_document(source.read_bytes(), doc.filename, doc.content_type)
+            parsed = parse_document(source.read_bytes(), doc.filename, doc.content_type, ocr=opts.ocr)
             title = doc.title if keep_title else parsed.title
             parsed.title = title
-            chunks = chunk_document(parsed, doc_id, tenant_id, self.s.chunk_max_words, self.s.chunk_overlap_words)
+            fig = apply_image_options(
+                parsed, opts, self.vision, cache_dir=self.s.data_dir / "vision_cache", concurrency=self.s.vision_concurrency,
+                min_px=self.s.vision_min_image_px, max_px=self.s.vision_max_image_px,
+            )
+            max_words, overlap = CHUNK_PRESETS.get(opts.chunk_preset, (self.s.chunk_max_words, self.s.chunk_overlap_words))
+            chunks = chunk_document(parsed, doc_id, tenant_id, max_words, overlap)
             if not chunks:
                 raise ValueError("no extractable text found (scanned document without OCR?)")
+            images_dir = ddir / "images"
+            if images_dir.exists():
+                shutil.rmtree(images_dir)
             if parsed.images:
-                (ddir / "images").mkdir(exist_ok=True)
+                images_dir.mkdir()
                 for ref, blob in parsed.images.items():
-                    (ddir / "images" / ref).write_bytes(blob)
+                    (images_dir / ref).write_bytes(blob)
             texts = [c.embed_text for c in chunks]
             dense = self.embedder.embed_documents(texts)
             sparse = [encode_document(t) for t in texts]
@@ -187,14 +246,26 @@ class RetrievalService:
             # Deterministic chunk ids: upsert overwrites the previous version in place, then stale tail chunks are removed.
             self.store.upsert(chunks, dense, sparse, payload)
             self.store.delete_chunks_from(tenant_id, doc_id, len(chunks))
-            log.info("ingested %s (%d chunks) in %.1fs", doc_id, len(chunks), time.perf_counter() - t0)
+            log.info("ingested %s (%d chunks, %d figures described) in %.1fs", doc_id, len(chunks), fig.described, time.perf_counter() - t0)
             return self.meta.update_document(  # type: ignore[return-value]
                 tenant_id, doc_id, status="ready", error=None, title=title, chunk_count=len(chunks),
-                page_count=parsed.page_count, image_count=len(parsed.images), warnings=parsed.warnings,
+                page_count=parsed.page_count, image_count=len(parsed.images), figure_count=fig.described, warnings=parsed.warnings,
             )
         except Exception as exc:
             log.exception("ingestion failed for %s", doc_id)
             return self.meta.update_document(tenant_id, doc_id, status="failed", error=f"{type(exc).__name__}: {exc}")  # type: ignore[return-value]
+
+    def reprocess_document(
+        self, principal: Principal, doc_id: str, options: dict[str, Any] | None = None
+    ) -> DocumentInfo:
+        """Re-run ingestion of the stored original, optionally with new options (merged over the document's current ones)."""
+        if not principal.can_write():
+            raise PermissionDenied("this API key cannot modify documents")
+        doc = self.get_document(principal, doc_id)
+        if doc.status in ("pending", "processing"):
+            raise ValueError("document is already being processed")
+        opts = IngestionOptions.resolve(self.s.ingestion_defaults, doc.options, options)
+        return self.meta.update_document(principal.tenant_id, doc.id, options=opts.model_dump(), status="pending", error=None)  # type: ignore[return-value]
 
     def ingest(self, principal: Principal, filename: str, data: bytes, **kwargs: Any) -> DocumentInfo:
         doc, needs = self.create_document(principal, filename, data, **kwargs)
@@ -269,6 +340,7 @@ class RetrievalService:
             text=payload.get("text", ""),
             kinds=payload.get("kinds", []),
             image_refs=payload.get("image_refs", []),
+            generated_by=payload.get("generated_by") or [],
             metadata=payload.get("metadata") or {},
             citation=Citation(
                 doc_id=payload["doc_id"],

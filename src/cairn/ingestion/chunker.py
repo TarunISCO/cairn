@@ -25,7 +25,7 @@ def _split_long(el: Element, max_words: int) -> list[Element]:
         if cur:
             parts.append(cur)
         return [Element(kind="table", text="\n".join(header + p), page=el.page) for p in parts]
-    units = el.text.split("\n") if el.kind in ("list", "code") else _SENTENCE.split(el.text)
+    units = el.text.split("\n") if el.kind in ("list", "code", "figure") else _SENTENCE.split(el.text)
     out, cur = [], []
     for u in units:
         if cur and word_count(" ".join(cur + [u])) > max_words:
@@ -38,8 +38,11 @@ def _split_long(el: Element, max_words: int) -> list[Element]:
         cur.append(u)
     if cur:
         out.append(cur)
-    sep = "\n" if el.kind in ("list", "code") else " "
-    return [Element(kind=el.kind, text=sep.join(part), page=el.page) for part in out]
+    sep = "\n" if el.kind in ("list", "code", "figure") else " "
+    return [
+        Element(kind=el.kind, text=sep.join(part), page=el.page, image_ref=el.image_ref, generated_by=el.generated_by)
+        for part in out
+    ]
 
 
 def chunk_document(
@@ -77,7 +80,8 @@ def chunk_document(
                 page_start=min(pages) if pages else None,
                 page_end=max(pages) if pages else None,
                 kinds=sorted({e.kind for e in elements}),
-                image_refs=pending_images,
+                image_refs=list(dict.fromkeys([*pending_images, *(e.image_ref for e in elements if e.kind == "figure" and e.image_ref)])),
+                generated_by=sorted({e.generated_by for e in elements if e.generated_by}),
             )
         )
         pending_images = []

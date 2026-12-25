@@ -40,6 +40,19 @@ class Settings(BaseSettings):
     reranker_provider: str = "none"  # none|fastembed|cohere|voyage|llm
     reranker_model: str | None = None
 
+    # Providers: vision model for image/chart transcription (ingestion option images=describe)
+    vision_provider: str = "none"  # none|openai|azure|anthropic|google|ollama  (openai also covers vLLM/LM Studio via base URL)
+    vision_model: str | None = None
+    vision_base_url: str | None = None  # override for OpenAI-compatible servers, e.g. http://localhost:8001/v1
+    vision_api_key: str | None = None  # override; otherwise the provider's standard key is used
+    vision_concurrency: int = 4
+    vision_max_tokens: int = 1500
+    vision_min_image_px: int = 64  # smaller images are treated as decorative
+    vision_max_image_px: int = 1600  # larger images are downscaled before sending
+
+    # Default ingestion options (JSON object, see IngestionOptions); tenants can override, uploads can override both
+    ingestion_defaults: dict = Field(default_factory=dict)
+
     # Chunking / retrieval
     chunk_max_words: int = 220
     chunk_overlap_words: int = 40

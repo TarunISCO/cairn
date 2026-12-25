@@ -1,12 +1,48 @@
 from __future__ import annotations
 
+import hashlib
+import json
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
-ElementKind = Literal["heading", "paragraph", "list", "table", "image", "code"]
+ElementKind = Literal["heading", "paragraph", "list", "table", "image", "code", "figure"]
 SearchMode = Literal["hybrid", "dense", "sparse"]
 Role = Literal["admin", "writer", "reader", "service"]
+
+CHUNK_PRESETS: dict[str, tuple[int, int]] = {"small": (120, 25), "large": (400, 60)}  # "standard" = configured defaults
+
+
+class IngestionOptions(BaseModel):
+    """How a document is processed. Resolved as system defaults -> tenant defaults -> per-upload overrides,
+    and persisted per document so results are reproducible and re-processable."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    ocr: Literal["auto", "off", "force"] = Field(
+        default="auto", description="auto: OCR pages without a text layer; force: OCR every page; off: never"
+    )
+    images: Literal["ignore", "attach", "describe"] = Field(
+        default="attach",
+        description="ignore: drop images; attach: keep as figure links on chunks; describe: transcribe with a vision model into the text before chunking",
+    )
+    charts: Literal["describe", "extract_data"] = Field(
+        default="extract_data", description="With images=describe: summarise charts, or also extract their data as a table"
+    )
+    skip_decorative: bool = Field(default=True, description="Drop logos, icons and decorative images instead of describing them")
+    max_images: int = Field(default=50, ge=0, le=500, description="Maximum images to describe per document")
+    chunk_preset: Literal["small", "standard", "large"] = "standard"
+
+    def fingerprint(self) -> str:
+        return hashlib.sha256(json.dumps(self.model_dump(), sort_keys=True).encode()).hexdigest()[:16]
+
+    @classmethod
+    def resolve(cls, *layers: dict[str, Any] | None) -> IngestionOptions:
+        merged: dict[str, Any] = {}
+        for layer in layers:
+            if layer:
+                merged.update({k: v for k, v in layer.items() if v is not None})
+        return cls.model_validate(merged)
 
 
 class Element(BaseModel):
@@ -16,7 +52,8 @@ class Element(BaseModel):
     text: str = ""
     level: int | None = None  # heading level (1 = top)
     page: int | None = None  # 1-based page number when the format has pages
-    image_ref: str | None = None  # stored image file name for kind == "image"
+    image_ref: str | None = None  # stored image file name for kind == "image"/"figure"
+    generated_by: str | None = None  # model that produced the text (figure transcriptions)
 
 
 class ParsedDocument(BaseModel):
@@ -39,6 +76,7 @@ class Chunk(BaseModel):
     page_end: int | None = None
     kinds: list[str]
     image_refs: list[str] = Field(default_factory=list)
+    generated_by: list[str] = Field(default_factory=list)  # models that generated part of the text (e.g. figure descriptions)
 
     @property
     def embed_text(self) -> str:
@@ -92,6 +130,7 @@ class SearchHit(BaseModel):
     citation: Citation
     kinds: list[str]
     image_refs: list[str] = Field(default_factory=list)
+    generated_by: list[str] = Field(default_factory=list)
     metadata: dict[str, Any] = Field(default_factory=dict)
 
 
@@ -143,6 +182,8 @@ class DocumentInfo(BaseModel):
     chunk_count: int = 0
     page_count: int | None = None
     image_count: int = 0
+    figure_count: int = 0
+    options: dict[str, Any] = Field(default_factory=dict)
     created_at: str
     updated_at: str
 

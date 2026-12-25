@@ -202,6 +202,30 @@
   .file-chosen.show { display:inline-flex; }
   .upload-form { display:flex; flex-direction:column; gap:14px; }
   .upload-form input { width:100%; }
+  details.opts { border:1px solid var(--line); border-radius:10px; background:var(--surface-2); }
+  details.opts > summary { list-style:none; cursor:pointer; display:flex; align-items:center; gap:10px; padding:10px 14px; font-size:13px; font-weight:600; color:var(--ink-2); }
+  details.opts > summary::-webkit-details-marker { display:none; }
+  details.opts > summary .opt-sum { flex:1; min-width:0; font-weight:450; color:var(--muted); font-size:12px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; text-align:right; }
+  details.opts > summary .chev-r { transition:transform .15s; color:var(--faint); }
+  details.opts[open] > summary .chev-r { transform:rotate(90deg); }
+  .opts-body { display:flex; flex-direction:column; gap:14px; padding:4px 14px 14px; border-top:1px solid var(--line); padding-top:12px; }
+  .opt-row { display:flex; flex-direction:column; gap:6px; }
+  .opt-row.sub { margin-left:12px; padding-left:12px; border-left:2px solid var(--brand-100); }
+  .seg { display:inline-flex; flex-wrap:wrap; background:var(--surface); border:1px solid var(--line); border-radius:9px; padding:3px; gap:2px; align-self:flex-start; }
+  .seg label { position:relative; }
+  .seg input { position:absolute; opacity:0; pointer-events:none; }
+  .seg span { display:inline-flex; align-items:center; gap:6px; padding:5px 11px; border-radius:6px; font-size:12.5px; font-weight:550; color:var(--ink-2); cursor:pointer; white-space:nowrap; }
+  .seg span:hover { background:var(--surface-2); }
+  .seg input:checked + span { background:var(--brand); color:#fff; box-shadow:0 1px 2px rgba(37,99,235,.35); }
+  .seg input:focus-visible + span { outline:2px solid var(--brand); outline-offset:1px; }
+  .seg input:disabled + span { color:var(--faint); cursor:not-allowed; background:none; }
+  .check { display:flex; align-items:center; gap:8px; font-size:12.5px; color:var(--ink-2); cursor:pointer; }
+  .check input { width:auto; }
+  .ai-tag { display:inline-flex; align-items:center; gap:4px; font-size:11.5px; font-weight:600; color:#6d28d9; background:#f5f3ff; border:1px solid #ddd6fe; padding:1px 7px; border-radius:6px; }
+  .ai-tag svg { width:12px; height:12px; }
+  tr.reproc-row td { background:var(--surface-2) !important; }
+  .reproc { display:flex; flex-wrap:wrap; gap:18px; align-items:flex-end; }
+  .reproc .opt-row { gap:4px; }
   .toolbar { display:flex; gap:10px; align-items:center; }
   .toolbar .search-sm { position:relative; } .toolbar .search-sm svg { position:absolute; left:10px; top:50%; transform:translateY(-50%); color:var(--faint); width:15px; height:15px; }
   .toolbar .search-sm input { padding:7px 10px 7px 32px; font-size:13px; width:240px; }
@@ -388,6 +412,46 @@
                 <input type="text" id="extid" placeholder="e.g. vp300-service-manual">
                 <span class="hint">Re-uploading with the same reference replaces the previous version.</span>
               </div>
+              <details class="opts" id="optsPanel">
+                <summary><svg class="i sm chev-r"><use href="#i-chev"/></svg>Processing options<span class="opt-sum" id="optSummary"></span></summary>
+                <div class="opts-body">
+                  <div class="opt-row" data-for="images">
+                    <span class="field-label">Images &amp; charts</span>
+                    <div class="seg" role="radiogroup" aria-label="Images and charts">
+                      <label><input type="radio" name="opt-images" value="ignore"><span>Ignore</span></label>
+                      <label><input type="radio" name="opt-images" value="attach"><span>Attach to results</span></label>
+                      <label><input type="radio" name="opt-images" value="describe"><span><svg class="i sm"><use href="#i-spark"/></svg>Transcribe with AI</span></label>
+                    </div>
+                    <span class="hint" id="imagesHint"></span>
+                  </div>
+                  <div class="opt-row sub" data-for="describe">
+                    <span class="field-label">Charts</span>
+                    <div class="seg" role="radiogroup" aria-label="Charts">
+                      <label><input type="radio" name="opt-charts" value="describe"><span>Summarise</span></label>
+                      <label><input type="radio" name="opt-charts" value="extract_data"><span>Summarise + extract data table</span></label>
+                    </div>
+                    <label class="check"><input type="checkbox" id="optSkipDeco"> Skip decorative images (icons, backgrounds, separators)</label>
+                  </div>
+                  <div class="opt-row" data-for="ocr">
+                    <span class="field-label">Text recognition (OCR) <span class="muted" style="font-weight:400">· PDF</span></span>
+                    <div class="seg" role="radiogroup" aria-label="OCR">
+                      <label><input type="radio" name="opt-ocr" value="auto"><span>Scanned pages only</span></label>
+                      <label><input type="radio" name="opt-ocr" value="force"><span>All pages</span></label>
+                      <label><input type="radio" name="opt-ocr" value="off"><span>Off</span></label>
+                    </div>
+                    <span class="hint" id="ocrHint"></span>
+                  </div>
+                  <div class="opt-row">
+                    <span class="field-label">Passage size</span>
+                    <div class="seg" role="radiogroup" aria-label="Passage size">
+                      <label><input type="radio" name="opt-chunk" value="small"><span>Small</span></label>
+                      <label><input type="radio" name="opt-chunk" value="standard"><span>Standard</span></label>
+                      <label><input type="radio" name="opt-chunk" value="large"><span>Large</span></label>
+                    </div>
+                    <span class="hint">Small passages give precise citations; large ones keep more context together.</span>
+                  </div>
+                </div>
+              </details>
               <div><button class="btn btn-primary" id="btnUpload"><svg class="i sm"><use href="#i-upload"/></svg>Upload &amp; index</button></div>
               <div id="uploadMsg" class="form-msg" style="margin-top:0"></div>
             </div>
@@ -442,7 +506,7 @@ const icon = (name, cls = "sm") => `<svg class="i ${cls}"><use href="#i-${name}"
 const num = (n) => (n ?? 0).toLocaleString();
 const plural = (n, w) => `${num(n)} ${w}${n === 1 ? "" : "s"}`;
 let key = localStorage.getItem("cairn_key") || "";
-let me = null, currentTab = "search", lastDocs = [];
+let me = null, currentTab = "search", lastDocs = [], ingest = null;
 $("apikey").value = key;
 
 const TABS = {
@@ -483,7 +547,7 @@ async function checkServer() {
     if (!h || !h.embedder) throw new Error();
     $("serverWarn").classList.add("hidden");
     st.className = "status ok"; st.lastElementChild.textContent = "Connected";
-    $("engineInfo").innerHTML = [["Embedder", h.embedder], ["Reranker", h.reranker || "off"], ["Answers", h.llm || "extractive"], ["Index", h.qdrant || "—"]]
+    $("engineInfo").innerHTML = [["Embedder", h.embedder], ["Reranker", h.reranker || "off"], ["Answers", h.llm || "extractive"], ["Vision", h.vision || "off"], ["Index", h.qdrant || "—"]]
       .map(([k, v]) => `<span>${k}</span><span title="${esc(v)}">${esc(v)}</span>`).join("");
     return true;
   } catch (e) {
@@ -518,7 +582,7 @@ function applyRole() {
 }
 
 async function signIn() {
-  key = $("apikey").value.trim(); localStorage.setItem("cairn_key", key);
+  key = $("apikey").value.trim(); localStorage.setItem("cairn_key", key); ingest = null;
   $("authMsg").innerHTML = "";
   if (!key) { me = null; applyRole(); $("authMsg").innerHTML = `<span class="err">Enter an API key to continue.</span>`; return; }
   $("saveKey").disabled = true;
@@ -532,7 +596,7 @@ async function signIn() {
 $("saveKey").onclick = signIn;
 $("apikey").addEventListener("keydown", (e) => { if (e.key === "Enter") signIn(); });
 $("signOut").onclick = () => {
-  key = ""; me = null; localStorage.removeItem("cairn_key"); $("apikey").value = ""; $("authMsg").innerHTML = "";
+  key = ""; me = null; ingest = null; localStorage.removeItem("cairn_key"); $("apikey").value = ""; $("authMsg").innerHTML = "";
   // Clear everything rendered for the previous key so the next user never sees it.
   $("results").innerHTML = welcome(); $("q").value = "";
   ["docStats", "docList", "docMsg", "uploadMsg", "metrics", "evalOut"].forEach((id) => $(id).innerHTML = "");
@@ -545,7 +609,7 @@ function showTab(tab) {
   document.querySelectorAll("nav button").forEach((x) => x.classList.toggle("active", x.dataset.tab === tab));
   [$("pageTitle").textContent, $("pageSub").textContent] = TABS[tab];
   applyRole();
-  if (tab === "docs") loadDocs();
+  if (tab === "docs") { loadDocs(); if (!ingest) loadIngestSettings(); }
   if (tab === "quality" && me && me.role === "admin") loadMetrics();
   if (tab === "search") $("q").focus();
 }
@@ -612,6 +676,7 @@ function renderHits(hits, queryId) {
         <span class="ftype-tag tag">${esc(extOf(c.filename).toUpperCase())}</span>
         ${pageLabel(c) ? `<span class="tag">${esc(pageLabel(c))}</span>` : ""}
         ${h.kinds.map((k) => `<span class="tag">${esc(k)}</span>`).join("")}
+        ${(h.generated_by || []).length ? `<span class="ai-tag" title="Includes a figure description generated by ${esc(h.generated_by.join(", "))}. Verify against the image.">${icon("spark", "")}AI-transcribed figure</span>` : ""}
         <span class="hint" style="margin-left:4px">${esc(c.filename || "")}</span>
       </div>
     </article>`;
@@ -730,16 +795,17 @@ function renderDocs() {
   $("docList").innerHTML = `<div class="table-wrap"><table class="list"><thead><tr><th>Document</th><th>Status</th><th class="num">Chunks</th><th class="num">Pages</th><th>Access</th><th>Updated</th><th></th></tr></thead><tbody>` +
     docs.map((d) => `<tr data-id="${esc(d.id)}" data-acl="${esc(d.acl.join(", "))}">
       <td><div class="doc-cell"><span class="ftype ${esc(extOf(d.filename))}">${esc(extOf(d.filename).toUpperCase())}</span>
-        <div><div class="doc-name">${esc(d.title)}</div><div class="doc-sub">${esc(d.filename)} · <code>${esc(d.id)}</code>${d.external_id ? " · " + esc(d.external_id) : ""}</div></div></div></td>
+        <div><div class="doc-name">${esc(d.title)}</div><div class="doc-sub">${esc(d.filename)} · <code>${esc(d.id)}</code>${d.external_id ? " · " + esc(d.external_id) : ""}</div>
+          ${d.figure_count ? `<div style="margin-top:4px"><span class="ai-tag" title="Images transcribed into searchable text by a vision model">${icon("spark", "")}${plural(d.figure_count, "figure")} transcribed</span></div>` : ""}</div></div></td>
       <td>${statusBadge(d)}</td>
       <td class="num">${num(d.chunk_count)}</td><td class="num">${d.page_count ?? "—"}</td>
       <td class="acl-cell">${d.acl.map(aclPill).join("")}</td>
       <td class="muted" style="white-space:nowrap" title="${esc(d.updated_at)}">${esc(relTime(d.updated_at))}</td>
-      <td class="actions">${canWrite() ? `<button class="btn btn-ghost btn-sm" data-act="acl" title="Edit access">${icon("shield")} Access</button><button class="btn btn-ghost btn-sm" data-act="del" title="Delete" style="color:var(--bad)">${icon("trash")}</button>` : ""}</td></tr>`).join("") +
+      <td class="actions">${canWrite() ? `<button class="btn btn-ghost btn-sm" data-act="acl" title="Edit access">${icon("shield")} Access</button><button class="btn btn-ghost btn-sm" data-act="reproc" title="Re-run extraction with different processing options" ${d.status === "pending" || d.status === "processing" ? "disabled" : ""}>${icon("refresh")} Reprocess</button><button class="btn btn-ghost btn-sm" data-act="del" title="Delete" style="color:var(--bad)">${icon("trash")}</button>` : ""}</td></tr>`).join("") +
     "</tbody></table></div>";
 }
 async function loadDocs() {
-  if (document.querySelector("#docList .acl-edit")) { setTimeout(loadDocs, 2000); return; }  // don't clobber an open editor
+  if (document.querySelector("#docList .acl-edit, #docList .reproc-row")) { setTimeout(loadDocs, 2000); return; }  // don't clobber an open editor
   if (!lastDocs.length) $("docList").innerHTML = `<div class="skeleton"></div><div class="skeleton" style="width:80%"></div>`;
   try {
     lastDocs = await api("/v1/documents");
@@ -769,8 +835,29 @@ $("docList").addEventListener("click", async (ev) => {
       row.querySelector(".actions").innerHTML = `<span class="confirm">Delete?</span><button class="btn btn-danger-solid btn-sm" data-act="del-yes">Yes, delete</button> <button class="btn btn-secondary btn-sm" data-act="cancel">Cancel</button>`;
     } else if (act === "del-yes") {
       await api(`/v1/documents/${encodeURIComponent(id)}`, {method: "DELETE"}); msg(""); toast("Document deleted"); loadDocs();
+    } else if (act === "reproc") {
+      document.querySelectorAll("#docList .reproc-row").forEach((r) => r.remove());
+      const d = lastDocs.find((x) => x.id === id) || {options: {}};
+      const o = Object.assign({}, ingest ? ingest.effective : {}, d.options), vision = ingest && ingest.capabilities.vision;
+      const ext = extOf(d.filename);
+      const sel = (name, label, opts) => `<label class="opt-row"><span class="field-label">${label}</span><select data-opt="${name}">${opts.map(([v, t, dis]) =>
+        `<option value="${v}" ${o[name] === v ? "selected" : ""} ${dis ? "disabled" : ""}>${esc(t)}</option>`).join("")}</select></label>`;
+      row.insertAdjacentHTML("afterend", `<tr class="reproc-row" data-id="${esc(id)}"><td colspan="7"><div class="reproc">
+        ${NO_IMAGES.includes(ext) ? "" : sel("images", "Images & charts", [["ignore", "Ignore"], ["attach", "Attach to results"], ["describe", vision ? "Transcribe with AI" : "Transcribe with AI (no vision model)", !vision]])}
+        ${NO_IMAGES.includes(ext) ? "" : sel("charts", "Charts", [["describe", "Summarise"], ["extract_data", "Summarise + data table"]])}
+        ${ext === "pdf" ? sel("ocr", "OCR", [["auto", "Scanned pages only"], ["force", "All pages"], ["off", "Off"]]) : ""}
+        ${sel("chunk_preset", "Passage size", [["small", "Small"], ["standard", "Standard"], ["large", "Large"]])}
+        <div><button class="btn btn-primary btn-sm" data-act="reproc-go">${icon("refresh")} Reprocess</button> <button class="btn btn-secondary btn-sm" data-act="cancel">Cancel</button></div>
+      </div></td></tr>`);
+    } else if (act === "reproc-go") {
+      const panel = btn.closest(".reproc-row"), options = {};
+      panel.querySelectorAll("select[data-opt]").forEach((s) => options[s.dataset.opt] = s.value);
+      btn.disabled = true;
+      await api(`/v1/documents/${encodeURIComponent(panel.dataset.id)}/reprocess`, {method: "POST", json: {options}});
+      panel.remove(); msg(""); toast("Reprocessing started"); loadDocs();
     } else if (act === "cancel") {
       const ed = row.querySelector(".acl-edit"); if (ed) ed.classList.remove("acl-edit");
+      document.querySelectorAll("#docList .reproc-row").forEach((r) => r.remove());
       msg(""); loadDocs();
     }
   } catch (e) { msg(e.message); }
@@ -786,6 +873,50 @@ function showChosen() {
   const f = $("file").files[0];
   $("fileChosen").classList.toggle("show", !!f);
   $("fileName").textContent = f ? `${f.name} · ${(f.size / 1024).toFixed(f.size > 1048576 ? 0 : 1)} KB` : "";
+  syncOptions();
+}
+
+/* processing options */
+const radio = (name) => (document.querySelector(`input[name="${name}"]:checked`) || {}).value;
+const setRadio = (name, v) => document.querySelectorAll(`input[name="${name}"]`).forEach((r) => r.checked = r.value === v);
+const OPT_LABEL = {images: {ignore: "Images ignored", attach: "Images attached", describe: "AI image transcription"},
+  ocr: {auto: "OCR scanned pages", force: "OCR all pages", off: "OCR off"}, chunk_preset: {small: "small passages", standard: "standard passages", large: "large passages"}};
+const NO_IMAGES = ["md", "markdown", "txt"];
+
+async function loadIngestSettings() {
+  if (!canWrite()) return;
+  try {
+    ingest = await api("/v1/settings/ingestion");
+    const e = ingest.effective;
+    setRadio("opt-images", e.images); setRadio("opt-charts", e.charts); setRadio("opt-ocr", e.ocr); setRadio("opt-chunk", e.chunk_preset);
+    $("optSkipDeco").checked = e.skip_decorative;
+    syncOptions();
+  } catch (err) { ingest = null; }
+}
+
+function syncOptions() {
+  const caps = (ingest && ingest.capabilities) || {};
+  const describe = document.querySelector('input[name="opt-images"][value="describe"]');
+  describe.disabled = !caps.vision;
+  if (!caps.vision && radio("opt-images") === "describe") setRadio("opt-images", "attach");
+  $("imagesHint").innerHTML = caps.vision
+    ? `Transcription uses <b>${esc(caps.vision)}</b> to turn charts, diagrams and photos into searchable text placed where the image appears. Adds processing time.`
+    : `AI transcription is unavailable: no vision model is configured on the server (<code>CAIRN_VISION_PROVIDER</code>).`;
+  $("ocrHint").textContent = caps.ocr ? "" : "Tesseract is not installed on the server, so OCR will be skipped.";
+  const f = $("file").files[0], ext = f ? extOf(f.name) : null;
+  document.querySelector('[data-for="ocr"]').classList.toggle("hidden", !!ext && ext !== "pdf");
+  document.querySelector('[data-for="images"]').classList.toggle("hidden", !!ext && NO_IMAGES.includes(ext));
+  document.querySelector('[data-for="describe"]').classList.toggle("hidden", radio("opt-images") !== "describe" || (!!ext && NO_IMAGES.includes(ext)));
+  const parts = [];
+  if (!ext || !NO_IMAGES.includes(ext)) parts.push(OPT_LABEL.images[radio("opt-images")]);
+  if (!ext || ext === "pdf") parts.push(OPT_LABEL.ocr[radio("opt-ocr")]);
+  parts.push(OPT_LABEL.chunk_preset[radio("opt-chunk")]);
+  $("optSummary").textContent = parts.filter(Boolean).join(" · ");
+}
+$("optsPanel").addEventListener("change", syncOptions);
+
+function chosenOptions() {
+  return {images: radio("opt-images"), charts: radio("opt-charts"), ocr: radio("opt-ocr"), chunk_preset: radio("opt-chunk"), skip_decorative: $("optSkipDeco").checked};
 }
 $("file").addEventListener("change", () => { showChosen(); $("uploadMsg").innerHTML = ""; });
 ["dragenter", "dragover"].forEach((t) => $("dropZone").addEventListener(t, (e) => { e.preventDefault(); $("dropZone").classList.add("drag"); }));
@@ -797,6 +928,7 @@ $("btnUpload").onclick = async () => {
   if (!f) { $("uploadMsg").innerHTML = `<span class="err">Choose a file first (PDF, DOCX, HTML, Markdown or TXT).</span>`; return; }
   const fd = new FormData(); fd.append("file", f); fd.append("acl", $("acl").value);
   if ($("extid").value.trim()) fd.append("external_id", $("extid").value.trim());
+  if (ingest) fd.append("options", JSON.stringify(chosenOptions()));
   $("uploadMsg").innerHTML = `<span class="muted">Uploading ${esc(f.name)}…</span>`;
   $("btnUpload").disabled = true;
   try {

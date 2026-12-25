@@ -65,6 +65,22 @@ class MetadataStore:
             self._conn.execute("PRAGMA journal_mode=WAL")
             self._conn.execute("PRAGMA foreign_keys=ON")
             self._conn.executescript(_SCHEMA)
+            self._migrate()
+
+    _MIGRATIONS = {
+        "documents": {
+            "options_json": "TEXT NOT NULL DEFAULT '{}'",
+            "figure_count": "INTEGER NOT NULL DEFAULT 0",
+        },
+        "tenants": {"ingestion_defaults_json": "TEXT NOT NULL DEFAULT '{}'"},
+    }
+
+    def _migrate(self) -> None:
+        for table, columns in self._MIGRATIONS.items():
+            have = {r["name"] for r in self._conn.execute(f"PRAGMA table_info({table})")}
+            for col, ddl in columns.items():
+                if col not in have:
+                    self._conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {ddl}")
 
     def _exec(self, sql: str, params: tuple | dict = ()) -> sqlite3.Cursor:
         with self._lock:
@@ -86,14 +102,23 @@ class MetadataStore:
 
     def get_tenant(self, tenant_id: str) -> dict[str, Any] | None:
         r = self._one("SELECT * FROM tenants WHERE id=?", (tenant_id,))
-        return dict(r) if r else None
+        return self._tenant_row(r) if r else None
 
     def get_tenant_by_name(self, name: str) -> dict[str, Any] | None:
         r = self._one("SELECT * FROM tenants WHERE name=?", (name,))
-        return dict(r) if r else None
+        return self._tenant_row(r) if r else None
 
     def list_tenants(self) -> list[dict[str, Any]]:
-        return [dict(r) for r in self._all("SELECT * FROM tenants ORDER BY created_at")]
+        return [self._tenant_row(r) for r in self._all("SELECT * FROM tenants ORDER BY created_at")]
+
+    @staticmethod
+    def _tenant_row(r: sqlite3.Row) -> dict[str, Any]:
+        d = dict(r)
+        d["ingestion_defaults"] = json.loads(d.pop("ingestion_defaults_json", None) or "{}")
+        return d
+
+    def set_tenant_ingestion_defaults(self, tenant_id: str, defaults: dict[str, Any]) -> None:
+        self._exec("UPDATE tenants SET ingestion_defaults_json=? WHERE id=?", (json.dumps(defaults), tenant_id))
 
     def create_api_key(
         self, tenant_id: str, user_id: str, groups: list[str], role: str, name: str | None = None
@@ -143,23 +168,25 @@ class MetadataStore:
             acl=json.loads(d["acl_json"]),
             metadata=json.loads(d["metadata_json"]),
             warnings=json.loads(d["warnings_json"]),
+            options=json.loads(d.get("options_json") or "{}"),
         )
 
     def insert_document(self, doc: dict[str, Any]) -> DocumentInfo:
         ts = now_iso()
         self._exec(
             """INSERT INTO documents(id,tenant_id,external_id,title,filename,content_type,sha256,acl_json,metadata_json,
-               status,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
+               options_json,status,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (
                 doc["id"], doc["tenant_id"], doc.get("external_id"), doc["title"], doc["filename"], doc.get("content_type"),
-                doc["sha256"], json.dumps(doc["acl"]), json.dumps(doc.get("metadata") or {}), doc.get("status", "pending"), ts, ts,
+                doc["sha256"], json.dumps(doc["acl"]), json.dumps(doc.get("metadata") or {}), json.dumps(doc.get("options") or {}),
+                doc.get("status", "pending"), ts, ts,
             ),
         )
         return self.get_document(doc["tenant_id"], doc["id"])  # type: ignore[return-value]
 
     _UPDATABLE = {
         "title", "filename", "content_type", "sha256", "acl", "metadata", "status", "error", "warnings",
-        "chunk_count", "page_count", "image_count",
+        "chunk_count", "page_count", "image_count", "figure_count", "options",
     }
 
     def update_document(self, tenant_id: str, doc_id: str, **fields: Any) -> DocumentInfo | None:
@@ -167,7 +194,7 @@ class MetadataStore:
         for k, v in fields.items():
             if k not in self._UPDATABLE:
                 raise ValueError(f"cannot update field {k}")
-            if k in ("acl", "metadata", "warnings"):
+            if k in ("acl", "metadata", "warnings", "options"):
                 k, v = f"{k}_json", json.dumps(v)
             sets.append(f"{k}=?")
             vals.append(v)

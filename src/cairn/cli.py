@@ -55,13 +55,17 @@ def cmd_ingest(args: argparse.Namespace, s: Settings) -> None:
     svc = _service(s)
     p = _admin_principal(svc, args.tenant)
     acl = [a.strip() for a in (args.acl or "*").split(",")]
+    options = json.loads(args.options) if args.options else None
     files: list[Path] = []
     for raw in args.paths:
         path = Path(raw)
         files += sorted(f for f in path.rglob("*") if f.suffix.lower() in SUPPORTED_EXTENSIONS) if path.is_dir() else [path]
     for f in files:
-        doc = svc.ingest(p, f.name, f.read_bytes(), acl=acl, external_id=f.stem if args.external_id_from_name else None)
-        print(f"{doc.status:8} {doc.id}  chunks={doc.chunk_count:<4} {f}" + (f"  ERROR: {doc.error}" if doc.error else ""))
+        doc = svc.ingest(
+            p, f.name, f.read_bytes(), acl=acl, external_id=f.stem if args.external_id_from_name else None, options=options
+        )
+        figs = f" figures={doc.figure_count}" if doc.figure_count else ""
+        print(f"{doc.status:8} {doc.id}  chunks={doc.chunk_count:<4}{figs} {f}" + (f"  ERROR: {doc.error}" if doc.error else ""))
 
 
 def _print_eval(result: dict) -> None:
@@ -158,6 +162,7 @@ def main(argv: list[str] | None = None) -> None:
     sp.add_argument("--tenant", required=True)
     sp.add_argument("--acl", default="*", help="comma list, e.g. group:biomed,user:alice")
     sp.add_argument("--external-id-from-name", action="store_true", help="use file stem as external id (enables re-sync)")
+    sp.add_argument("--options", help='ingestion options as JSON, e.g. \'{"images": "describe"}\'')
     sp.add_argument("paths", nargs="+")
     sp.set_defaults(fn=cmd_ingest)
 

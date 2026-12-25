@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import base64
+import binascii
+import re
 from pathlib import Path
 
 from bs4 import BeautifulSoup, NavigableString, Tag
@@ -10,6 +13,7 @@ from cairn.models import Element, ParsedDocument
 _DROP = ["script", "style", "noscript", "nav", "footer", "aside", "form", "svg", "iframe"]
 _HEADINGS = {f"h{i}": i for i in range(1, 7)}
 _BLOCKS = {"p", "pre", "blockquote", "dt", "dd", "figcaption", "summary", "address"}
+_DATA_URI = re.compile(r"^data:image/(png|jpeg|jpg|gif|webp|bmp|svg\+xml);base64,(.+)$", re.S | re.I)
 
 
 def parse_html(data: bytes, filename: str) -> ParsedDocument:
@@ -18,6 +22,7 @@ def parse_html(data: bytes, filename: str) -> ParsedDocument:
         tag.decompose()
     title = clean_text(soup.title.get_text()) if soup.title else ""
     elements: list[Element] = []
+    images: dict[str, bytes] = {}
 
     def text_of(node: Tag) -> str:
         return clean_text(node.get_text(" "))
@@ -57,6 +62,18 @@ def parse_html(data: bytes, filename: str) -> ParsedDocument:
                     elements.append(Element(kind="paragraph", text=text))
             elif name == "img":
                 alt = clean_text(child.get("alt", ""))
+                src = str(child.get("src") or "")
+                m = _DATA_URI.match(src)
+                if m:
+                    try:
+                        blob = base64.b64decode(m.group(2), validate=False)
+                    except (binascii.Error, ValueError):
+                        blob = b""
+                    if blob:
+                        ref = f"img{len(images) + 1}.{m.group(1).replace('jpeg', 'jpg').replace('svg+xml', 'svg')}"
+                        if not ref.endswith(".svg"):
+                            images[ref] = blob
+                            elements.append(Element(kind="image", image_ref=ref))
                 if alt:
                     elements.append(Element(kind="paragraph", text=f"[Figure: {alt}]"))
             elif name in ("br", "hr", "head", "title", "meta", "link"):
@@ -67,4 +84,4 @@ def parse_html(data: bytes, filename: str) -> ParsedDocument:
     walk(soup.body or soup)
     if not title:
         title = next((e.text for e in elements if e.kind == "heading"), Path(filename).stem)
-    return ParsedDocument(title=title, elements=elements)
+    return ParsedDocument(title=title, elements=elements, images=images)

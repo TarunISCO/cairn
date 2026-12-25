@@ -32,25 +32,31 @@ def _block_lines(block: dict) -> list[tuple[str, float, bool]]:
     return out
 
 
-def parse_pdf(data: bytes, filename: str) -> ParsedDocument:
+def parse_pdf(data: bytes, filename: str, ocr: str = "auto") -> ParsedDocument:
     doc = pymupdf.open(stream=data, filetype="pdf")
     warnings: list[str] = []
     pages: list[dict] = []
     size_chars: Counter[float] = Counter()
     margin_counts: Counter[str] = Counter()
+    ocr_failed = False
 
     for page in doc:
         height = page.rect.height
         page_dict = page.get_text("dict", sort=False)
         blocks = page_dict["blocks"]
         text_chars = sum(len(s["text"]) for b in blocks if b["type"] == 0 for ln in b["lines"] for s in ln["spans"])
-        if text_chars == 0 and any(b["type"] == 1 for b in blocks):
+        scanned = text_chars == 0 and any(b["type"] == 1 for b in blocks)
+        if (ocr == "force" or (ocr == "auto" and scanned)) and not ocr_failed:
             try:
-                tp = page.get_textpage_ocr(full=True, dpi=200)
+                # Pages that already have a text layer only get their images OCR'd (full=False).
+                tp = page.get_textpage_ocr(full=text_chars == 0, dpi=200)
                 blocks = page.get_text("dict", textpage=tp)["blocks"] + [b for b in blocks if b["type"] == 1]
-                warnings.append(f"page {page.number + 1}: scanned page processed with OCR")
+                warnings.append(f"page {page.number + 1}: processed with OCR")
             except Exception:
-                warnings.append(f"page {page.number + 1}: appears scanned but OCR (Tesseract) is not available")
+                ocr_failed = True
+                warnings.append("OCR requested but Tesseract is not available; install it to read scanned pages")
+        elif scanned and ocr == "off":
+            warnings.append(f"page {page.number + 1}: appears scanned; OCR is turned off for this document")
         try:
             tables = [(t.bbox, t.to_markdown()) for t in page.find_tables().tables]
         except Exception as exc:  # table detection is best-effort

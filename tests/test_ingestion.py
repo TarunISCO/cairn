@@ -66,3 +66,15 @@ def test_sparse_tokenizer_handles_codes():
     q_idx, _ = encode_query("E203")
     d_idx, _ = encode_document("Alarm E-203 indicates downstream occlusion")
     assert set(q_idx) & set(d_idx), "un-hyphenated query must match hyphenated code"
+
+def test_html_inline_images_are_extracted():
+    import base64
+
+    import pymupdf
+
+    pix = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 80, 80), False)
+    b64 = base64.b64encode(pix.tobytes("png")).decode()
+    html = f'<h1>Panel</h1><p>Front view</p><img src="data:image/png;base64,{b64}" alt="Front panel"><img src="https://example.com/x.png">'
+    parsed = parse_document(html.encode(), "panel.html")
+    assert list(parsed.images) == ["img1.png"]
+    assert [e.kind for e in parsed.elements] == ["heading", "paragraph", "image", "paragraph"]

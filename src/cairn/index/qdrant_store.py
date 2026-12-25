@@ -94,6 +94,7 @@ class QdrantStore:
                 "page_end": c.page_end,
                 "kinds": c.kinds,
                 "image_refs": c.image_refs,
+                "generated_by": c.generated_by,
             }
             points.append(
                 models.PointStruct(id=c.id, vector={DENSE: dv, SPARSE: models.SparseVector(indices=si, values=sv)}, payload=payload)

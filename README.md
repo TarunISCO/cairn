@@ -21,7 +21,8 @@ It isn't another RAG framework. It's the infrastructure you run for a customer: 
 | Area | What you get |
 |---|---|
 | Ingestion | PDF (font-based headings, `find_tables` → Markdown, figures, repeated header/footer removal), DOCX (styles, tables, images, page breaks), HTML (nav/footer stripped), Markdown and TXT. Re-uploading with the same `external_id` replaces in place; unchanged content is never re-embedded. |
-| Chunking | Chunks never cross sections. Tables are split by rows with the header repeated. Each chunk carries `Title > Section > Subsection` context and page range. |
+| Chunking | Chunks never cross sections. Tables are split by rows with the header repeated. Each chunk carries `Title > Section > Subsection` context and page range. Passage size presets: `small`, `standard`, `large`. |
+| Images & charts | Per-upload choice: ignore images, attach them to results, or **transcribe with AI**. A vision model (OpenAI, Azure, Anthropic, Gemini, Ollama or any OpenAI-compatible server) turns charts, diagrams and photos into searchable text, including data tables for charts, placed where the image appears before chunking. Logos and decorative repeats are filtered. Results are cached per image and model. Hits that contain generated text are labelled `generated_by`. |
 | Indexing | Qdrant with named dense and sparse (BM25, IDF) vectors in one collection per embedding model. Error codes and part numbers such as `E-203`/`E203`/`MX-2210` are tokenized so they match exactly. |
 | Retrieval | `dense`, `sparse` or `hybrid` (RRF fusion), plus an optional cross-encoder or API reranker. Metadata and document filters. |
 | Answers | Grounded generation with `[n]` citations that map to hits, and abstention (`INSUFFICIENT_EVIDENCE`, empty results or low score). Without an LLM, answers are extractive. |
@@ -77,8 +78,10 @@ Authenticate with `X-API-Key: cairn_…` or `Authorization: Bearer cairn_…`.
 
 | Method | Path | Notes |
 |---|---|---|
-| POST | `/v1/documents` | multipart `file`, `acl` (`*`, `group:biomed,user:alice` or JSON list), `title`, `external_id`, `metadata` (JSON). `?wait=true` indexes synchronously. |
+| POST | `/v1/documents` | multipart `file`, `acl` (`*`, `group:biomed,user:alice` or JSON list), `title`, `external_id`, `metadata` (JSON), `options` (JSON processing options, see below). `?wait=true` indexes synchronously. |
 | GET/PATCH/DELETE | `/v1/documents/{id}` | PATCH `{"acl": [...], "metadata": {...}}` takes effect immediately |
+| POST | `/v1/documents/{id}/reprocess` | writer: `{"options": {...}}` re-extracts the stored file with new options (merged over the current ones) |
+| GET/PUT | `/v1/settings/ingestion` | effective defaults and capabilities (vision, OCR); admins PUT tenant-wide defaults |
 | GET | `/v1/documents/{id}/chunks`, `/v1/documents/{id}/images/{ref}`, `/v1/chunks/{id}?window=1` | read and expand context |
 | POST | `/v1/search` | `{"query", "top_k", "mode": "hybrid", "rerank": true, "doc_ids", "metadata_filter"}` |
 | POST | `/v1/answer` | same body; returns `answer`, `abstained`, `citations`, `hits` |
@@ -92,6 +95,26 @@ Authenticate with `X-API-Key: cairn_…` or `Authorization: Bearer cairn_…`.
 curl -s localhost:8000/v1/search -H "X-API-Key: $KEY" -H "Content-Type: application/json" \
      -d '{"query": "pump keeps alarming downstream occlusion but tubing looks fine", "top_k": 3}'
 ```
+
+### Processing options
+
+Options resolve in this order: system defaults (`CAIRN_INGESTION_DEFAULTS`), then tenant defaults (`PUT /v1/settings/ingestion`), then the per-upload `options` field.
+
+| Option | Values | Default |
+|---|---|---|
+| `images` | `ignore`, `attach`, `describe` (AI transcription; requires `CAIRN_VISION_PROVIDER`) | `attach` |
+| `charts` | `describe` (summary only), `extract_data` (summary plus a Markdown data table) | `extract_data` |
+| `ocr` | `auto` (scanned pages only), `force` (also OCR images inside text pages), `off` | `auto` |
+| `skip_decorative` | drop tiny images, logos and repeated decorations | `true` |
+| `max_images` | cap on vision calls per document | `50` |
+| `chunk_preset` | `small`, `standard`, `large` | `standard` |
+
+```bash
+curl -s "localhost:8000/v1/documents?wait=true" -H "X-API-Key: $KEY" \
+     -F file=@manual.pdf -F 'options={"images": "describe", "chunk_preset": "small"}'
+```
+
+Re-uploading identical content with the same options is a no-op. Changing options triggers re-processing. CLI: `cairn ingest --tenant t manual.pdf --options '{"images": "describe"}'`.
 
 ## MCP access
 
@@ -137,6 +160,8 @@ See [.env.example](.env.example). Key variables:
 - `CAIRN_EMBEDDING_PROVIDER`, `CAIRN_EMBEDDING_MODEL`: one Qdrant collection per model, so switching models never mixes vectors. Re-ingest to migrate.
 - `CAIRN_RERANKER_PROVIDER`
 - `CAIRN_LLM_PROVIDER`, `CAIRN_LLM_MODEL`
+- `CAIRN_VISION_PROVIDER`, `CAIRN_VISION_MODEL`, `CAIRN_VISION_BASE_URL`: enables image and chart transcription. Examples: `openai` with `gpt-4o-mini`, or a local `ollama` with `qwen2.5vl`.
+- `CAIRN_INGESTION_DEFAULTS`: JSON default processing options
 - `CAIRN_ANSWER_MIN_SCORE`
 - `CAIRN_QDRANT_URL`
 - `CAIRN_CHUNK_MAX_WORDS`
@@ -154,6 +179,7 @@ Layout: `src/cairn/ingestion` (parsers, chunker), `index` (Qdrant and BM25), `pr
 ## Current limitations and roadmap
 
 - Scanned PDFs: there is no bundled OCR. Pages without a text layer produce a warning; Tesseract via PyMuPDF is used only if installed.
+- AI transcription covers embedded raster images. Vector-drawn charts in PDFs are not rendered for transcription yet. PPTX, XLSX/CSV and a Docling layout backend are next on the roadmap.
 - Background ingestion uses in-process tasks. For large volumes, move it to a queue (Celery/Arq) with separate workers.
 - SQLite metadata suits a single node. Use Postgres for HA deployments.
 - Identity comes from API keys plus on-behalf-of headers. Next steps are OIDC/SAML group sync and SharePoint/Confluence/Drive connectors with ACL mirroring.

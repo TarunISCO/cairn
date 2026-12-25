@@ -1,0 +1,201 @@
+{
+  "dataset_name": "medical-equipment-v1",
+  "k": 5,
+  "cases": [
+    {
+      "id": "spec-flow",
+      "query": "What is the flow rate range of the VP-300?",
+      "relevant": [
+        {
+          "doc": "vp300-service-manual",
+          "contains": "0.1 to 1200 mL/h"
+        }
+      ]
+    },
+    {
+      "id": "spec-battery",
+      "query": "VP-300 battery voltage and capacity",
+      "relevant": [
+        {
+          "doc": "vp300-service-manual",
+          "contains": "4400 mAh"
+        }
+      ]
+    },
+    {
+      "id": "code-e517",
+      "query": "E-517",
+      "relevant": [
+        {
+          "doc": "vp300-service-manual",
+          "contains": "E-517"
+        }
+      ]
+    },
+    {
+      "id": "code-e620",
+      "query": "what does error E-620 mean",
+      "relevant": [
+        {
+          "doc": "vp300-service-manual",
+          "contains": "Pressure sensor calibration out of range"
+        }
+      ]
+    },
+    {
+      "id": "occlusion-persistent",
+      "query": "pump keeps alarming downstream occlusion but tubing looks fine",
+      "relevant": [
+        {
+          "doc": "vp300-service-manual",
+          "section": "4.1",
+          "contains": "15 mmHg"
+        }
+      ]
+    },
+    {
+      "id": "service-mode",
+      "query": "how do I enter service mode on the infusion pump",
+      "relevant": [
+        {
+          "doc": "vp300-service-manual",
+          "contains": "3-1-4-7"
+        }
+      ]
+    },
+    {
+      "id": "pressure-cal-tolerance",
+      "query": "pressure sensor calibration tolerance",
+      "relevant": [
+        {
+          "doc": "vp300-service-manual",
+          "contains": "10 mmHg"
+        }
+      ]
+    },
+    {
+      "id": "flow-verification",
+      "query": "gravimetric flow accuracy test acceptance range",
+      "relevant": [
+        {
+          "doc": "vp300-service-manual",
+          "contains": "23.75"
+        }
+      ]
+    },
+    {
+      "id": "pm-schedule",
+      "query": "how often should the VP-300 battery be replaced",
+      "relevant": [
+        {
+          "doc": "vp300-service-manual",
+          "contains": "Every 24 months"
+        }
+      ]
+    },
+    {
+      "id": "battery-torque",
+      "query": "battery cover screw torque",
+      "relevant": [
+        {
+          "doc": "vp300-service-manual",
+          "contains": "0.6 Nm"
+        }
+      ]
+    },
+    {
+      "id": "cleaning-acetone",
+      "query": "can I clean the pump with acetone",
+      "relevant": [
+        {
+          "doc": "vp300-service-manual",
+          "contains": "acetone"
+        },
+        {
+          "doc": "vp300-quick-reference",
+          "contains": "acetone"
+        }
+      ]
+    },
+    {
+      "id": "nibp-leak",
+      "query": "NIBP leak test acceptance criteria",
+      "relevant": [
+        {
+          "doc": "pm12-technical-guide",
+          "contains": "6 mmHg per minute"
+        }
+      ]
+    },
+    {
+      "id": "nibp-static",
+      "query": "Meridian monitor blood pressure calibration tolerance",
+      "relevant": [
+        {
+          "doc": "pm12-technical-guide",
+          "contains": "3 mmHg"
+        }
+      ]
+    },
+    {
+      "id": "spo2-probe-off",
+      "query": "SpO2 PROBE OFF alarm action",
+      "relevant": [
+        {
+          "doc": "pm12-technical-guide",
+          "contains": "MX-2210"
+        }
+      ]
+    },
+    {
+      "id": "pm12-software",
+      "query": "which software version fixes false overpressure alarm with neonatal cuffs",
+      "relevant": [
+        {
+          "doc": "pm12-technical-guide",
+          "contains": "4.2.1"
+        }
+      ]
+    },
+    {
+      "id": "o2-cell",
+      "query": "ventilator FiO2 reading drifting",
+      "relevant": [
+        {
+          "doc": "av9-field-bulletin",
+          "contains": "HV-0221"
+        }
+      ]
+    },
+    {
+      "id": "t14",
+      "query": "T-14",
+      "relevant": [
+        {
+          "doc": "av9-field-bulletin",
+          "contains": "overheat"
+        }
+      ]
+    },
+    {
+      "id": "selftest-hp",
+      "query": "high pressure alarm during ventilator self test",
+      "relevant": [
+        {
+          "doc": "av9-field-bulletin",
+          "contains": "expiratory valve"
+        }
+      ]
+    },
+    {
+      "id": "recall-serials",
+      "query": "which VP-300 serial numbers are affected by the door latch recall",
+      "relevant": [
+        {
+          "doc": "fsn-2026-014",
+          "contains": "VP3-24A0001"
+        }
+      ]
+    }
+  ]
+}

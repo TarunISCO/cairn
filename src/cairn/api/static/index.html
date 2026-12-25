@@ -1,0 +1,887 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Cairn — Knowledge Retrieval</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%232563eb'/%3E%3Cpath d='M9 22V10h7a4 4 0 0 1 0 8h-7m7 0 5 4' stroke='white' stroke-width='2.6' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+<style>
+  :root {
+    --bg:#f4f6fa; --surface:#fff; --surface-2:#f8fafc; --ink:#0f172a; --ink-2:#334155; --muted:#64748b; --faint:#94a3b8;
+    --line:#e2e8f0; --line-2:#eef2f6;
+    --brand:#2563eb; --brand-600:#1d4ed8; --brand-50:#eff6ff; --brand-100:#dbeafe;
+    --ok:#047857; --ok-50:#ecfdf5; --warn:#b45309; --warn-50:#fffbeb; --bad:#b91c1c; --bad-50:#fef2f2;
+    --sidebar:#0b1324; --sidebar-2:#131d33; --sidebar-ink:#cbd5e1;
+    --radius:12px; --shadow:0 1px 2px rgba(15,23,42,.04),0 1px 3px rgba(15,23,42,.06); --shadow-lg:0 12px 32px rgba(15,23,42,.12);
+    --font:"Inter","Segoe UI Variable Text","Segoe UI",system-ui,-apple-system,Roboto,"Helvetica Neue",Arial,sans-serif;
+    --mono:"Cascadia Code","JetBrains Mono",Consolas,ui-monospace,monospace;
+  }
+  * { box-sizing:border-box; }
+  html, body { height:100%; }
+  body { margin:0; font:14px/1.55 var(--font); background:var(--bg); color:var(--ink); -webkit-font-smoothing:antialiased; }
+  svg.i { width:18px; height:18px; flex:none; stroke:currentColor; fill:none; stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round; }
+  svg.i.sm { width:15px; height:15px; } svg.i.lg { width:24px; height:24px; }
+  code { font-family:var(--mono); font-size:12px; background:var(--line-2); padding:1px 5px; border-radius:5px; }
+  .hidden { display:none !important; }
+  .sr-only { position:absolute; width:1px; height:1px; overflow:hidden; clip:rect(0 0 0 0); white-space:nowrap; }
+  .muted { color:var(--muted); } .err { color:var(--bad); white-space:pre-wrap; }
+
+  /* ---------- layout ---------- */
+  .app { display:grid; grid-template-columns:248px 1fr; min-height:100vh; }
+  .sidebar { background:var(--sidebar); color:var(--sidebar-ink); display:flex; flex-direction:column; padding:20px 14px; position:sticky; top:0; height:100vh; }
+  .brand { display:flex; align-items:center; gap:11px; padding:2px 8px 22px; }
+  .logo { width:34px; height:34px; border-radius:9px; background:linear-gradient(135deg,#3b82f6,#1d4ed8); display:grid; place-items:center; box-shadow:0 4px 14px rgba(37,99,235,.45); }
+  .logo svg { width:20px; height:20px; stroke:#fff; fill:none; stroke-width:2.4; stroke-linecap:round; stroke-linejoin:round; }
+  .brand-name { color:#fff; font-weight:650; font-size:15px; letter-spacing:.2px; }
+  .brand-sub { font-size:11.5px; color:#7c8aa5; }
+  .nav-label { font-size:11px; text-transform:uppercase; letter-spacing:.08em; color:#64748b; padding:0 10px 8px; }
+  nav { display:flex; flex-direction:column; gap:2px; }
+  nav button { display:flex; align-items:center; gap:11px; width:100%; border:0; background:none; color:var(--sidebar-ink); padding:9px 10px; border-radius:8px; font:inherit; font-weight:500; cursor:pointer; text-align:left; transition:background .15s,color .15s; }
+  nav button:hover:not(:disabled) { background:var(--sidebar-2); color:#fff; }
+  nav button.active { background:rgba(59,130,246,.16); color:#fff; box-shadow:inset 3px 0 0 #3b82f6; }
+  nav button.active svg { color:#60a5fa; }
+  nav button:disabled { opacity:.4; cursor:not-allowed; }
+  .sidebar-foot { margin-top:auto; border-top:1px solid #1e293b; padding:14px 10px 0; font-size:12px; color:#7c8aa5; }
+  .sidebar-foot .eng { display:grid; grid-template-columns:auto 1fr; gap:3px 10px; margin-top:8px; }
+  .sidebar-foot .eng span:nth-child(odd) { color:#64748b; }
+  .sidebar-foot .eng span:nth-child(even) { color:#cbd5e1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+
+  .main-col { min-width:0; display:flex; flex-direction:column; }
+  .topbar { display:flex; align-items:center; gap:16px; padding:18px 32px; background:rgba(244,246,250,.85); backdrop-filter:blur(8px); position:sticky; top:0; z-index:20; border-bottom:1px solid var(--line); }
+  .topbar h1 { margin:0; font-size:19px; font-weight:650; letter-spacing:-.01em; }
+  .topbar p { margin:2px 0 0; color:var(--muted); font-size:13px; }
+  .top-right { margin-left:auto; display:flex; align-items:center; gap:12px; }
+  .status { display:inline-flex; align-items:center; gap:7px; font-size:12px; font-weight:500; padding:5px 10px; border-radius:99px; background:var(--surface); border:1px solid var(--line); color:var(--muted); }
+  .status .dot { width:8px; height:8px; border-radius:50%; background:var(--faint); }
+  .status.ok .dot { background:#10b981; box-shadow:0 0 0 3px rgba(16,185,129,.18); } .status.bad .dot { background:#ef4444; box-shadow:0 0 0 3px rgba(239,68,68,.18); }
+  .user-chip { display:flex; align-items:center; gap:10px; background:var(--surface); border:1px solid var(--line); border-radius:99px; padding:4px 6px 4px 4px; box-shadow:var(--shadow); }
+  .avatar { width:30px; height:30px; border-radius:50%; background:linear-gradient(135deg,#6366f1,#2563eb); color:#fff; font-size:12px; font-weight:650; display:grid; place-items:center; }
+  .user-name { font-weight:600; font-size:13px; line-height:1.2; }
+  .user-meta { font-size:11.5px; color:var(--muted); line-height:1.2; max-width:240px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .role-badge { font-size:11px; font-weight:600; text-transform:capitalize; padding:2px 8px; border-radius:99px; background:var(--brand-50); color:var(--brand-600); }
+  .role-badge.admin { background:#f5f3ff; color:#6d28d9; } .role-badge.writer { background:var(--ok-50); color:var(--ok); }
+  .icon-btn { border:0; background:none; color:var(--muted); width:30px; height:30px; border-radius:50%; display:grid; place-items:center; cursor:pointer; }
+  .icon-btn:hover { background:var(--line-2); color:var(--ink); }
+  main { padding:26px 32px 48px; max-width:1180px; width:100%; }
+
+  /* ---------- primitives ---------- */
+  .card { background:var(--surface); border:1px solid var(--line); border-radius:var(--radius); padding:20px; margin-bottom:16px; box-shadow:var(--shadow); }
+  .card-head { display:flex; align-items:center; gap:12px; margin-bottom:14px; }
+  .card-head h2, .card-head h3 { margin:0; font-size:15px; font-weight:650; }
+  .card-head p { margin:2px 0 0; color:var(--muted); font-size:13px; }
+  .card-head .grow { flex:1; }
+  .row { display:flex; gap:10px; align-items:center; flex-wrap:wrap; }
+  .btn { display:inline-flex; align-items:center; justify-content:center; gap:7px; font:inherit; font-weight:550; font-size:13.5px; padding:9px 16px; border-radius:9px; border:1px solid transparent; cursor:pointer; transition:background .15s,border-color .15s,box-shadow .15s,color .15s; white-space:nowrap; }
+  .btn:disabled { opacity:.55; cursor:progress; }
+  .btn-primary { background:var(--brand); color:#fff; box-shadow:0 1px 2px rgba(37,99,235,.3); } .btn-primary:hover:not(:disabled) { background:var(--brand-600); }
+  .btn-secondary { background:var(--surface); color:var(--ink-2); border-color:var(--line); } .btn-secondary:hover:not(:disabled) { border-color:#cbd5e1; background:var(--surface-2); }
+  .btn-ghost { background:none; color:var(--ink-2); padding:6px 10px; } .btn-ghost:hover { background:var(--line-2); }
+  .btn-danger { background:var(--surface); color:var(--bad); border-color:#fecaca; } .btn-danger:hover { background:var(--bad-50); }
+  .btn-danger-solid { background:#dc2626; color:#fff; } .btn-danger-solid:hover { background:#b91c1c; }
+  .btn-sm { padding:5px 10px; font-size:12.5px; border-radius:7px; }
+  .btn-block { width:100%; }
+  input[type=text], input[type=password], select, textarea { font:inherit; color:var(--ink); background:var(--surface); border:1px solid var(--line); border-radius:9px; padding:9px 12px; outline:none; transition:border-color .15s,box-shadow .15s; }
+  input:focus, select:focus, textarea:focus { border-color:#93c5fd; box-shadow:0 0 0 3px rgba(37,99,235,.15); }
+  select { padding-right:30px; appearance:none; background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%2364748b' stroke-width='2.5'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E"); background-repeat:no-repeat; background-position:right 10px center; cursor:pointer; }
+  textarea { font-family:var(--mono); font-size:12.5px; resize:vertical; width:100%; }
+  .field { display:flex; flex-direction:column; gap:6px; }
+  .field-label { font-size:12.5px; font-weight:600; color:var(--ink-2); }
+  .hint { font-size:12px; color:var(--muted); }
+  .form-msg { font-size:13px; min-height:20px; margin-top:10px; }
+  .form-msg .err, .callout.bad { color:var(--bad); }
+  .badge { display:inline-flex; align-items:center; gap:6px; font-size:12px; font-weight:550; padding:3px 9px; border-radius:99px; background:var(--line-2); color:var(--ink-2); white-space:nowrap; }
+  .badge .dot { width:7px; height:7px; border-radius:50%; background:currentColor; }
+  .st-ready { background:var(--ok-50); color:var(--ok); } .st-failed { background:var(--bad-50); color:var(--bad); }
+  .st-pending, .st-processing { background:var(--warn-50); color:var(--warn); }
+  .spin { width:11px; height:11px; border:2px solid currentColor; border-right-color:transparent; border-radius:50%; animation:spin .8s linear infinite; }
+  @keyframes spin { to { transform:rotate(360deg); } }
+  .pill { display:inline-flex; align-items:center; gap:4px; font-size:11.5px; font-weight:550; padding:2px 8px; border-radius:6px; background:var(--brand-50); color:var(--brand-600); margin:2px 4px 2px 0; white-space:nowrap; }
+  .pill.everyone { background:var(--ok-50); color:var(--ok); } .pill.user { background:#f5f3ff; color:#6d28d9; }
+  .tag { font-size:11.5px; color:var(--muted); background:var(--surface-2); border:1px solid var(--line); padding:1px 7px; border-radius:6px; }
+  .callout { display:flex; gap:10px; align-items:flex-start; padding:12px 14px; border-radius:10px; font-size:13px; margin-top:12px; }
+  .callout.bad { background:var(--bad-50); border:1px solid #fecaca; } .callout.warn { background:var(--warn-50); border:1px solid #fde68a; color:var(--warn); }
+  .callout.info { background:var(--brand-50); border:1px solid var(--brand-100); color:var(--brand-600); }
+  #serverWarn { display:flex; }
+
+  /* ---------- sign in ---------- */
+  .auth { display:grid; place-items:center; padding:40px 0; }
+  .auth-card { width:100%; max-width:440px; padding:32px; }
+  .auth-icon { width:48px; height:48px; border-radius:12px; background:var(--brand-50); color:var(--brand); display:grid; place-items:center; margin-bottom:18px; }
+  .auth-card h2 { margin:0 0 6px; font-size:20px; letter-spacing:-.01em; }
+  .auth-card > p { margin:0 0 22px; color:var(--muted); }
+  .auth-card .field { margin-bottom:14px; }
+  .auth-card .fine { font-size:12px; color:var(--muted); margin:18px 0 0; padding-top:16px; border-top:1px solid var(--line-2); }
+  .input-icon { position:relative; } .input-icon svg { position:absolute; left:12px; top:50%; transform:translateY(-50%); color:var(--faint); }
+  .input-icon input { width:100%; padding-left:38px; }
+
+  /* ---------- search ---------- */
+  .search-panel { padding:18px; }
+  .search-box { display:flex; align-items:center; gap:10px; border:1px solid var(--line); border-radius:12px; padding:6px 6px 6px 14px; background:var(--surface); transition:border-color .15s,box-shadow .15s; }
+  .search-box:focus-within { border-color:#93c5fd; box-shadow:0 0 0 4px rgba(37,99,235,.12); }
+  .search-box > svg { color:var(--faint); }
+  #q { flex:1; min-width:120px; border:0; box-shadow:none; padding:10px 4px; font-size:15.5px; background:transparent; }
+  .search-opts { display:flex; align-items:center; gap:18px; flex-wrap:wrap; margin-top:14px; font-size:13px; color:var(--ink-2); }
+  .search-opts label.opt { display:flex; align-items:center; gap:8px; }
+  .search-opts select { padding:6px 30px 6px 10px; font-size:13px; }
+  .search-opts .kbd-hint { margin-left:auto; color:var(--muted); font-size:12px; }
+  kbd { font-family:var(--font); font-size:11px; border:1px solid var(--line); border-bottom-width:2px; border-radius:5px; padding:0 5px; background:var(--surface-2); color:var(--ink-2); }
+  .switch { position:relative; display:inline-flex; align-items:center; gap:8px; cursor:pointer; }
+  .switch input { position:absolute; opacity:0; width:1px; height:1px; }
+  .switch .track { width:32px; height:18px; border-radius:99px; background:#cbd5e1; position:relative; transition:background .15s; }
+  .switch .track::after { content:""; position:absolute; top:2px; left:2px; width:14px; height:14px; border-radius:50%; background:#fff; box-shadow:0 1px 2px rgba(0,0,0,.2); transition:transform .15s; }
+  .switch input:checked + .track { background:var(--brand); } .switch input:checked + .track::after { transform:translateX(14px); }
+  .switch input:focus-visible + .track { box-shadow:0 0 0 3px rgba(37,99,235,.25); }
+
+  .empty { text-align:center; padding:44px 20px; }
+  .empty .empty-icon { width:52px; height:52px; border-radius:14px; background:var(--brand-50); color:var(--brand); display:grid; place-items:center; margin:0 auto 14px; }
+  .empty h3 { margin:0 0 6px; font-size:16px; } .empty p { margin:0 auto; color:var(--muted); max-width:520px; }
+  .chips { display:flex; flex-wrap:wrap; gap:8px; justify-content:center; margin-top:20px; }
+  .chip { border:1px solid var(--line); background:var(--surface); border-radius:99px; padding:7px 14px; font:inherit; font-size:13px; color:var(--ink-2); cursor:pointer; transition:all .15s; }
+  .chip:hover { border-color:#93c5fd; color:var(--brand-600); background:var(--brand-50); }
+  .results-bar { display:flex; align-items:center; gap:8px; color:var(--muted); font-size:12.5px; margin:4px 2px 12px; }
+  .results-bar b { color:var(--ink); font-weight:600; }
+
+  .answer { border:1px solid var(--brand-100); background:linear-gradient(180deg,#f5f9ff 0%,#fff 60%); position:relative; overflow:hidden; }
+  .answer::before { content:""; position:absolute; inset:0 auto 0 0; width:4px; background:linear-gradient(180deg,#3b82f6,#6366f1); }
+  .answer.abstain { border-color:#fde68a; background:linear-gradient(180deg,#fffbeb 0%,#fff 60%); } .answer.abstain::before { background:#f59e0b; }
+  .answer-head { display:flex; align-items:center; gap:10px; margin-bottom:10px; }
+  .answer-label { display:inline-flex; align-items:center; gap:7px; font-weight:650; color:var(--brand-600); }
+  .answer.abstain .answer-label { color:var(--warn); }
+  .answer-meta { margin-left:auto; font-size:12px; color:var(--muted); }
+  .answer-text { white-space:pre-wrap; color:var(--ink); line-height:1.65; }
+  .cite-ref { display:inline-grid; place-items:center; min-width:20px; height:18px; padding:0 5px; margin:0 1px; border-radius:5px; background:var(--brand-100); color:var(--brand-600); font-size:11px; font-weight:700; text-decoration:none; vertical-align:1px; cursor:pointer; }
+  .cite-ref:hover { background:var(--brand); color:#fff; }
+  .sources { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin-top:16px; padding-top:14px; border-top:1px solid var(--line-2); }
+  .sources > span { font-size:12px; font-weight:600; color:var(--muted); text-transform:uppercase; letter-spacing:.05em; margin-right:4px; }
+  .source { display:inline-flex; align-items:center; gap:7px; max-width:100%; border:1px solid var(--line); background:var(--surface); border-radius:8px; padding:5px 10px; font-size:12.5px; color:var(--ink-2); cursor:pointer; text-align:left; font-family:inherit; }
+  .source:hover { border-color:#93c5fd; }
+  .source b { color:var(--brand-600); } .source span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; max-width:420px; }
+
+  .hit { padding:18px 20px; transition:box-shadow .3s,border-color .3s; scroll-margin-top:96px; }
+  .hit.flash { border-color:#93c5fd; box-shadow:0 0 0 4px rgba(37,99,235,.15); }
+  .hit-head { display:flex; gap:14px; align-items:flex-start; }
+  .rank { flex:none; width:28px; height:28px; border-radius:8px; background:var(--surface-2); border:1px solid var(--line); display:grid; place-items:center; font-weight:650; font-size:12.5px; color:var(--ink-2); }
+  .hit-title { flex:1; min-width:0; }
+  .doc-title { font-weight:650; font-size:14.5px; color:var(--ink); }
+  .crumbs { display:flex; flex-wrap:wrap; align-items:center; gap:2px; font-size:12.5px; color:var(--muted); margin-top:2px; }
+  .crumbs svg { width:12px; height:12px; }
+  .score { flex:none; width:118px; text-align:right; font-size:11.5px; color:var(--muted); }
+  .score b { font-size:13px; color:var(--ink); font-weight:650; }
+  .bar { height:5px; border-radius:99px; background:var(--line-2); margin-top:5px; overflow:hidden; }
+  .bar span { display:block; height:100%; border-radius:99px; background:linear-gradient(90deg,#60a5fa,#2563eb); }
+  .hit-body { margin:12px 0 0 42px; color:var(--ink-2); position:relative; }
+  .hit-body.clamped { max-height:9.6em; overflow:hidden; -webkit-mask-image:linear-gradient(180deg,#000 60%,transparent); mask-image:linear-gradient(180deg,#000 60%,transparent); }
+  .text { white-space:pre-wrap; margin-top:6px; } .text:first-child { margin-top:0; }
+  .more { margin:6px 0 0 42px; border:0; background:none; color:var(--brand); font:inherit; font-size:12.5px; font-weight:600; cursor:pointer; padding:0; }
+  .hit-foot { display:flex; flex-wrap:wrap; align-items:center; gap:6px; margin:14px 0 0 42px; }
+  .imgs { display:flex; flex-wrap:wrap; gap:8px; margin:12px 0 0 42px; } .imgs:empty { display:none; }
+  img.thumb { height:110px; border:1px solid var(--line); border-radius:8px; cursor:zoom-in; background:#fff; transition:transform .15s,box-shadow .15s; }
+  img.thumb:hover { transform:translateY(-1px); box-shadow:var(--shadow-lg); }
+  table.md { border-collapse:separate; border-spacing:0; margin-top:10px; width:100%; font-size:12.5px; border:1px solid var(--line); border-radius:8px; overflow:hidden; }
+  table.md td, table.md th { padding:6px 10px; text-align:left; vertical-align:top; border-bottom:1px solid var(--line-2); }
+  table.md tr:last-child td { border-bottom:0; } table.md th { background:var(--surface-2); font-weight:600; color:var(--ink); }
+  .feedback { display:flex; align-items:center; gap:10px; color:var(--ink-2); font-size:13px; padding:14px 20px; }
+  .feedback .grow { flex:1; }
+  .thumbs-down svg { transform:scaleY(-1); }
+  .skeleton { background:linear-gradient(90deg,var(--line-2) 25%,#f8fafc 50%,var(--line-2) 75%); background-size:200% 100%; animation:shimmer 1.2s infinite; border-radius:6px; height:12px; margin:8px 0; }
+  @keyframes shimmer { to { background-position:-200% 0; } }
+
+  /* ---------- documents ---------- */
+  .stats { display:grid; grid-template-columns:repeat(4,1fr); gap:14px; margin-bottom:16px; }
+  .stat { background:var(--surface); border:1px solid var(--line); border-radius:var(--radius); padding:16px 18px; box-shadow:var(--shadow); display:flex; gap:14px; align-items:center; }
+  .stat-icon { width:40px; height:40px; border-radius:10px; display:grid; place-items:center; background:var(--brand-50); color:var(--brand); flex:none; }
+  .stat-icon.ok { background:var(--ok-50); color:var(--ok); } .stat-icon.violet { background:#f5f3ff; color:#6d28d9; } .stat-icon.amber { background:var(--warn-50); color:var(--warn); }
+  .stat-label { font-size:12.5px; color:var(--muted); } .stat-value { font-size:22px; font-weight:700; letter-spacing:-.02em; line-height:1.2; }
+  .stat-sub { font-size:11.5px; color:var(--muted); }
+  .upload-grid { display:grid; grid-template-columns:1.1fr 1fr; gap:20px; }
+  .dropzone { border:1.5px dashed #cbd5e1; border-radius:12px; background:var(--surface-2); display:flex; flex-direction:column; align-items:center; justify-content:center; text-align:center; padding:26px 18px; cursor:pointer; transition:all .15s; min-height:170px; }
+  .dropzone:hover, .dropzone.drag, .dropzone:focus-within { border-color:var(--brand); background:var(--brand-50); }
+  .dropzone .dz-icon { width:44px; height:44px; border-radius:50%; background:var(--surface); border:1px solid var(--line); color:var(--brand); display:grid; place-items:center; margin-bottom:10px; }
+  .dropzone b { color:var(--brand); } .dropzone .hint { margin-top:4px; }
+  .file-chosen { display:none; align-items:center; gap:8px; margin-top:12px; background:var(--surface); border:1px solid var(--line); border-radius:8px; padding:6px 10px; font-size:12.5px; font-weight:550; }
+  .file-chosen.show { display:inline-flex; }
+  .upload-form { display:flex; flex-direction:column; gap:14px; }
+  .upload-form input { width:100%; }
+  .toolbar { display:flex; gap:10px; align-items:center; }
+  .toolbar .search-sm { position:relative; } .toolbar .search-sm svg { position:absolute; left:10px; top:50%; transform:translateY(-50%); color:var(--faint); width:15px; height:15px; }
+  .toolbar .search-sm input { padding:7px 10px 7px 32px; font-size:13px; width:240px; }
+  .table-wrap { overflow-x:auto; margin:0 -20px -20px; }
+  table.list { width:100%; border-collapse:collapse; font-size:13px; }
+  table.list th { text-align:left; font-size:11.5px; font-weight:600; text-transform:uppercase; letter-spacing:.05em; color:var(--muted); background:var(--surface-2); padding:10px 14px; border-top:1px solid var(--line); border-bottom:1px solid var(--line); white-space:nowrap; }
+  table.list td { padding:12px 14px; border-bottom:1px solid var(--line-2); vertical-align:middle; }
+  table.list tr:last-child td { border-bottom:0; }
+  table.list tbody tr:hover td { background:#fafbfd; }
+  table.list th:first-child, table.list td:first-child { padding-left:20px; } table.list th:last-child, table.list td:last-child { padding-right:20px; }
+  td.num, th.num { text-align:right; font-variant-numeric:tabular-nums; }
+  .doc-cell { display:flex; gap:12px; align-items:center; min-width:260px; }
+  .ftype { flex:none; width:38px; height:42px; border-radius:7px; display:grid; place-items:center; font-size:9.5px; font-weight:800; letter-spacing:.03em; color:#fff; background:#64748b; position:relative; }
+  .ftype.pdf { background:#dc2626; } .ftype.docx { background:#2563eb; } .ftype.html { background:#ea580c; } .ftype.md { background:#0f766e; } .ftype.txt { background:#475569; }
+  .doc-name { font-weight:600; color:var(--ink); }
+  .doc-sub { font-size:12px; color:var(--muted); margin-top:1px; }
+  .doc-sub code { font-size:11px; padding:0 4px; }
+  td .err { font-size:12px; margin-top:4px; max-width:260px; } td .warn-note { font-size:12px; color:var(--warn); margin-top:4px; }
+  .actions { white-space:nowrap; text-align:right; }
+  .actions .confirm { font-size:12.5px; color:var(--bad); font-weight:600; margin-right:6px; }
+  .acl-edit { width:100%; min-width:200px; padding:6px 10px !important; font-size:12.5px; }
+  #docMsg:empty { display:none; } #docMsg { margin-bottom:12px; }
+
+  /* ---------- quality ---------- */
+  .kpis { display:grid; grid-template-columns:repeat(3,1fr); gap:14px; margin-bottom:16px; }
+  .kpi-card { background:var(--surface); border:1px solid var(--line); border-radius:var(--radius); padding:16px 18px; box-shadow:var(--shadow); }
+  .kpi-top { display:flex; align-items:center; justify-content:space-between; }
+  .kpi-label { font-size:12.5px; color:var(--muted); font-weight:500; }
+  .kpi-value { font-size:26px; font-weight:700; letter-spacing:-.02em; margin-top:4px; }
+  .kpi-value small { font-size:13px; font-weight:500; color:var(--muted); margin-left:2px; }
+  .kpi-sub { font-size:12px; color:var(--muted); margin-top:2px; }
+  .tone { font-size:11px; font-weight:600; padding:2px 8px; border-radius:99px; }
+  .tone.ok { background:var(--ok-50); color:var(--ok); } .tone.warn { background:var(--warn-50); color:var(--warn); } .tone.bad { background:var(--bad-50); color:var(--bad); } .tone.na { background:var(--line-2); color:var(--muted); }
+  .two-col { display:grid; grid-template-columns:minmax(260px,1fr) 2fr; gap:16px; align-items:start; }
+  .gap-list { list-style:none; margin:0; padding:0; }
+  .gap-list li { display:flex; align-items:center; gap:10px; padding:9px 0; border-bottom:1px solid var(--line-2); font-size:13px; }
+  .gap-list li:last-child { border-bottom:0; } .gap-list .q { flex:1; }
+  .count { font-size:11.5px; font-weight:600; background:var(--bad-50); color:var(--bad); padding:1px 8px; border-radius:99px; }
+  .ok-state { display:flex; align-items:center; gap:10px; color:var(--ok); background:var(--ok-50); border-radius:10px; padding:12px 14px; font-size:13px; font-weight:500; }
+  .best-row td { background:var(--brand-50) !important; }
+  .best-tag { font-size:10.5px; font-weight:700; text-transform:uppercase; letter-spacing:.05em; background:var(--brand); color:#fff; padding:1px 6px; border-radius:4px; margin-left:6px; }
+  .eval-meta { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin:16px 0 10px; font-size:12.5px; color:var(--muted); }
+  .eval-meta b { color:var(--ink); }
+  #evalOut .table-wrap { margin:0; border:1px solid var(--line); border-radius:10px; overflow:hidden; }
+  #evalOut table.list th { border-top:0; }
+
+  /* ---------- overlays ---------- */
+  #toasts { position:fixed; right:22px; bottom:22px; display:flex; flex-direction:column; gap:10px; z-index:100; }
+  .toast { display:flex; align-items:center; gap:10px; background:#0f172a; color:#fff; padding:11px 16px; border-radius:10px; box-shadow:var(--shadow-lg); font-size:13px; max-width:420px; animation:toastIn .2s ease-out; }
+  .toast.ok svg { color:#34d399; } .toast.bad svg { color:#f87171; }
+  @keyframes toastIn { from { opacity:0; transform:translateY(8px); } }
+  #lightbox { position:fixed; inset:0; background:rgba(15,23,42,.75); display:grid; place-items:center; z-index:200; cursor:zoom-out; padding:40px; }
+  #lightbox img { max-width:100%; max-height:100%; border-radius:10px; background:#fff; box-shadow:var(--shadow-lg); }
+
+  @media (max-width: 1000px) {
+    .stats { grid-template-columns:repeat(2,1fr); } .kpis { grid-template-columns:repeat(2,1fr); }
+    .two-col, .upload-grid { grid-template-columns:1fr; }
+  }
+  @media (max-width: 820px) {
+    .app { grid-template-columns:1fr; }
+    .sidebar { position:static; height:auto; flex-direction:row; align-items:center; padding:10px 14px; gap:10px; }
+    .brand { padding:0; } .brand-sub, .nav-label, .sidebar-foot { display:none; }
+    nav { flex-direction:row; margin-left:auto; } nav button span { display:none; }
+    .topbar { padding:14px 18px; flex-wrap:wrap; } main { padding:18px; }
+    .user-meta { display:none; } .score { width:80px; } .search-opts .kbd-hint { display:none; }
+    .hit-body, .hit-foot, .imgs, .more { margin-left:0; }
+  }
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></symbol>
+  <symbol id="i-spark" viewBox="0 0 24 24"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z"/><path d="M19 15.5l.7 1.8 1.8.7-1.8.7-.7 1.8-.7-1.8-1.8-.7 1.8-.7z"/></symbol>
+  <symbol id="i-layers" viewBox="0 0 24 24"><path d="M12 3 2 8l10 5 10-5z"/><path d="m2 13 10 5 10-5"/></symbol>
+  <symbol id="i-chart" viewBox="0 0 24 24"><path d="M3 3v18h18"/><path d="m7 15 4-4 3 3 5-6"/></symbol>
+  <symbol id="i-upload" viewBox="0 0 24 24"><path d="M12 15V4M7 9l5-5 5 5"/><path d="M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/></symbol>
+  <symbol id="i-key" viewBox="0 0 24 24"><circle cx="8" cy="15" r="4"/><path d="m11 12 9-9M17 6l3 3"/></symbol>
+  <symbol id="i-lock" viewBox="0 0 24 24"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></symbol>
+  <symbol id="i-logout" viewBox="0 0 24 24"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="m16 17 5-5-5-5M21 12H9"/></symbol>
+  <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-3-6.7L21 8"/><path d="M21 3v5h-5"/></symbol>
+  <symbol id="i-trash" viewBox="0 0 24 24"><path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14"/></symbol>
+  <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z"/></symbol>
+  <symbol id="i-thumb" viewBox="0 0 24 24"><path d="M7 10v11H3V10zM7 10l4-7a2 2 0 0 1 3 2l-1 5h6a2 2 0 0 1 2 2.3l-1.4 7A2 2 0 0 1 17.6 21H7"/></symbol>
+  <symbol id="i-chev" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
+  <symbol id="i-alert" viewBox="0 0 24 24"><path d="M12 3 2 21h20z"/><path d="M12 10v5M12 18h.01"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="m8 12 3 3 5-6"/></symbol>
+  <symbol id="i-play" viewBox="0 0 24 24"><path d="M7 4v16l13-8z"/></symbol>
+  <symbol id="i-file" viewBox="0 0 24 24"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/></symbol>
+  <symbol id="i-blocks" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></symbol>
+  <symbol id="i-pages" viewBox="0 0 24 24"><path d="M8 3h9a2 2 0 0 1 2 2v12"/><rect x="4" y="7" width="12" height="14" rx="2"/></symbol>
+  <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/></symbol>
+</svg>
+
+<div class="app">
+  <aside class="sidebar">
+    <div class="brand">
+      <div class="logo"><svg viewBox="0 0 24 24"><path d="M6 19V5h7a4 4 0 0 1 0 8H6m7 0 5 6"/></svg></div>
+      <div><div class="brand-name">Cairn</div><div class="brand-sub">Knowledge Retrieval</div></div>
+    </div>
+    <div class="nav-label">Workspace</div>
+    <nav>
+      <button data-tab="search" class="active" title="Search &amp; Ask" aria-label="Search &amp; Ask"><svg class="i"><use href="#i-search"/></svg><span>Search &amp; Ask</span></button>
+      <button data-tab="docs" title="Documents" aria-label="Documents"><svg class="i"><use href="#i-layers"/></svg><span>Documents</span></button>
+      <button data-tab="quality" title="Quality" aria-label="Quality"><svg class="i"><use href="#i-chart"/></svg><span>Quality</span></button>
+    </nav>
+    <div class="sidebar-foot">
+      <div>Retrieval engine</div>
+      <div class="eng" id="engineInfo"><span>Status</span><span>checking…</span></div>
+    </div>
+  </aside>
+
+  <div class="main-col">
+    <header class="topbar">
+      <div><h1 id="pageTitle">Search &amp; Ask</h1><p id="pageSub">Find cited answers across your organisation's documents.</p></div>
+      <div class="top-right">
+        <span class="status" id="serverStatus"><span class="dot"></span><span>Connecting…</span></span>
+        <div class="user-chip hidden" id="userChip">
+          <span class="avatar" id="avatar"></span>
+          <div><div class="user-name" id="who">not signed in</div><div class="user-meta" id="userMeta"></div></div>
+          <span class="role-badge" id="roleBadge"></span>
+          <button class="icon-btn" id="signOut" title="Sign out / switch key"><svg class="i sm"><use href="#i-logout"/></svg></button>
+        </div>
+      </div>
+    </header>
+
+    <main>
+      <div class="callout bad hidden" id="serverWarn" role="alert"></div>
+
+      <section id="authView" class="auth hidden">
+        <div class="card auth-card">
+          <div class="auth-icon"><svg class="i lg"><use href="#i-key"/></svg></div>
+          <h2>Sign in to your knowledge workspace</h2>
+          <p>Use the API key issued by your administrator. Every search is automatically limited to the documents your key is permitted to see.</p>
+          <div class="field">
+            <label class="field-label" for="apikey">API key</label>
+            <div class="input-icon"><svg class="i sm"><use href="#i-lock"/></svg><input id="apikey" type="password" placeholder="cairn_…" autocomplete="off"></div>
+          </div>
+          <button class="btn btn-primary btn-block" id="saveKey">Continue</button>
+          <div class="form-msg" id="authMsg"></div>
+          <p class="fine">Running the demo? Keys for each sample user are written to <code>data/demo_keys.json</code> by <code>cairn demo</code>.</p>
+        </div>
+      </section>
+
+      <section id="tab-search" class="hidden">
+        <div class="card search-panel">
+          <div class="search-box">
+            <svg class="i"><use href="#i-search"/></svg>
+            <input id="q" type="text" placeholder="Ask a question or search, e.g. “pump keeps alarming E-203 but tubing looks fine”" autocomplete="off">
+            <button class="btn btn-secondary" id="btnSearch">Search</button>
+            <button class="btn btn-primary" id="btnAsk"><svg class="i sm"><use href="#i-spark"/></svg>Get answer</button>
+          </div>
+          <div class="search-opts">
+            <label class="opt">Retrieval
+              <select id="mode"><option value="hybrid">Hybrid (recommended)</option><option value="dense">Semantic</option><option value="sparse">Keyword</option></select></label>
+            <label class="switch"><input type="checkbox" id="rerank" checked><span class="track"></span>Rerank results</label>
+            <label class="opt">Show
+              <select id="topk"><option value="5">Top 5</option><option value="8" selected>Top 8</option><option value="15">Top 15</option></select></label>
+            <span class="kbd-hint"><kbd>Enter</kbd> search · <kbd>Ctrl</kbd>+<kbd>Enter</kbd> answer</span>
+          </div>
+        </div>
+        <div id="results"></div>
+      </section>
+
+      <section id="tab-docs" class="hidden">
+        <div class="stats" id="docStats"></div>
+        <div class="card hidden" id="uploadCard">
+          <div class="card-head"><div class="grow"><h2>Add a document</h2><p>Text, tables, images and headings are extracted and indexed automatically.</p></div></div>
+          <div class="upload-grid">
+            <label class="dropzone" id="dropZone" for="file">
+              <input type="file" id="file" class="sr-only" accept=".pdf,.docx,.html,.htm,.md,.markdown,.txt">
+              <span class="dz-icon"><svg class="i"><use href="#i-upload"/></svg></span>
+              <div><b>Click to browse</b> or drag a file here</div>
+              <div class="hint">PDF, DOCX, HTML, Markdown or TXT</div>
+              <span class="file-chosen" id="fileChosen"><svg class="i sm"><use href="#i-file"/></svg><span id="fileName"></span></span>
+            </label>
+            <div class="upload-form">
+              <div class="field">
+                <label class="field-label" for="acl">Who can access it</label>
+                <input type="text" id="acl" value="*" placeholder="* or group:biomed, user:alice">
+                <span class="hint"><code>*</code> everyone · <code>group:&lt;name&gt;</code> · <code>user:&lt;id&gt;</code>, comma-separated</span>
+              </div>
+              <div class="field">
+                <label class="field-label" for="extid">External reference <span class="muted" style="font-weight:400">(optional)</span></label>
+                <input type="text" id="extid" placeholder="e.g. vp300-service-manual">
+                <span class="hint">Re-uploading with the same reference replaces the previous version.</span>
+              </div>
+              <div><button class="btn btn-primary" id="btnUpload"><svg class="i sm"><use href="#i-upload"/></svg>Upload &amp; index</button></div>
+              <div id="uploadMsg" class="form-msg" style="margin-top:0"></div>
+            </div>
+          </div>
+        </div>
+        <div class="card">
+          <div class="card-head">
+            <div class="grow"><h2>Document library</h2><p>Only documents your key can access are listed.</p></div>
+            <div class="toolbar">
+              <div class="search-sm"><svg class="i"><use href="#i-search"/></svg><input type="text" id="docFilter" placeholder="Filter documents"></div>
+              <button class="btn btn-secondary btn-sm" id="btnDocsRefresh" title="Refresh"><svg class="i sm"><use href="#i-refresh"/></svg></button>
+            </div>
+          </div>
+          <div id="docMsg"></div>
+          <div id="docList"></div>
+        </div>
+      </section>
+
+      <section id="tab-quality" class="hidden">
+        <div id="qualityAdminOnly" class="card empty hidden"><div class="empty-icon"><svg class="i lg"><use href="#i-shield"/></svg></div>
+          <h3>Administrator access required</h3>
+          <p>Retrieval health metrics and benchmarks are available to workspace administrators. Sign in with an admin API key to view them.</p></div>
+        <div id="qualityAdmin">
+        <div class="card-head">
+          <div class="grow"><h2 style="font-size:16px">Retrieval health</h2><p>Live signals from real queries, answers and user feedback.</p></div>
+          <select id="days"><option value="1">Last 24 hours</option><option value="7" selected>Last 7 days</option><option value="30">Last 30 days</option></select>
+          <button class="btn btn-secondary" id="btnMetrics"><svg class="i sm"><use href="#i-refresh"/></svg>Refresh</button>
+        </div>
+        <div id="metrics"></div>
+        <div class="card">
+          <div class="card-head">
+            <div class="grow"><h2>Benchmark retrieval</h2><p>Run a labelled question set against every retrieval configuration and compare Hit@k, Recall, MRR and nDCG.</p></div>
+            <button class="btn btn-secondary btn-sm" id="btnEvalTemplate">Insert template</button>
+          </div>
+          <textarea id="evalData" rows="7" spellcheck="false" placeholder='{"dataset_name": "my-eval", "k": 5, "cases": [{"query": "…", "relevant": [{"doc": "external-id", "contains": "expected text"}]}]}'></textarea>
+          <div class="row" style="margin-top:12px"><button class="btn btn-primary" id="btnEval"><svg class="i sm"><use href="#i-play"/></svg>Run evaluation</button></div>
+          <div id="evalOut"></div>
+        </div>
+        </div>
+      </section>
+    </main>
+  </div>
+</div>
+
+<div id="toasts" aria-live="polite"></div>
+<div id="lightbox" class="hidden"><img alt=""></div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const icon = (name, cls = "sm") => `<svg class="i ${cls}"><use href="#i-${name}"/></svg>`;
+const num = (n) => (n ?? 0).toLocaleString();
+const plural = (n, w) => `${num(n)} ${w}${n === 1 ? "" : "s"}`;
+let key = localStorage.getItem("cairn_key") || "";
+let me = null, currentTab = "search", lastDocs = [];
+$("apikey").value = key;
+
+const TABS = {
+  search: ["Search & Ask", "Find cited answers across your organisation's documents."],
+  docs: ["Documents", "Upload, index and control who can see each document."],
+  quality: ["Quality", "Monitor retrieval health and benchmark search configurations."],
+};
+const EXAMPLES = ["What does alarm E-203 mean and how do I fix it?", "Battery replacement procedure", "NIBP leak test acceptance criteria", "Can I clean the pump with acetone?"];
+
+async function api(path, opts = {}) {
+  const headers = Object.assign({"X-API-Key": key}, opts.headers || {});
+  if (opts.json !== undefined) { headers["Content-Type"] = "application/json"; opts.body = JSON.stringify(opts.json); }
+  let r;
+  try { r = await fetch(path, Object.assign({}, opts, {headers})); }
+  catch (e) { throw new Error(`Cairn server not reachable at ${location.origin} — is \`cairn serve\` running?`); }
+  if (r.status === 204) return null;
+  const ct = r.headers.get("content-type") || "";
+  const data = ct.includes("json") ? await r.json() : await r.blob();
+  if (!r.ok) {
+    const d = data && data.detail;
+    const msg = typeof d === "string" ? d : d ? d.map((x) => x.msg || JSON.stringify(x)).join("; ") : r.statusText;
+    throw new Error(`${r.status}: ${msg}`);
+  }
+  return data;
+}
+
+function toast(text, kind = "ok") {
+  const t = document.createElement("div");
+  t.className = `toast ${kind}`; t.innerHTML = icon(kind === "ok" ? "check" : "alert") + `<span>${esc(text)}</span>`;
+  $("toasts").appendChild(t); setTimeout(() => t.remove(), 3800);
+}
+
+async function checkServer() {
+  const st = $("serverStatus");
+  try {
+    const r = await fetch("/healthz");
+    const h = r.ok ? await r.json() : null;
+    if (!h || !h.embedder) throw new Error();
+    $("serverWarn").classList.add("hidden");
+    st.className = "status ok"; st.lastElementChild.textContent = "Connected";
+    $("engineInfo").innerHTML = [["Embedder", h.embedder], ["Reranker", h.reranker || "off"], ["Answers", h.llm || "extractive"], ["Index", h.qdrant || "—"]]
+      .map(([k, v]) => `<span>${k}</span><span title="${esc(v)}">${esc(v)}</span>`).join("");
+    return true;
+  } catch (e) {
+    $("serverWarn").innerHTML = icon("alert", "") + `<div>The server at <b>${esc(location.origin)}</b> is not a running Cairn API (another app may be using this port, or the server stopped). Start it with <code>cairn serve --port &lt;port&gt;</code> and open that port's <code>/ui</code>.</div>`;
+    $("serverWarn").classList.remove("hidden");
+    st.className = "status bad"; st.lastElementChild.textContent = "Offline";
+    $("engineInfo").innerHTML = `<span>Status</span><span>unavailable</span>`;
+    return false;
+  }
+}
+
+const canWrite = () => !!me && (me.role === "admin" || me.role === "writer");
+
+function applyRole() {
+  const signed = !!me;
+  $("authView").classList.toggle("hidden", signed);
+  $("userChip").classList.toggle("hidden", !signed);
+  document.querySelectorAll("nav button").forEach((b) => { b.disabled = !signed; b.classList.toggle("active", signed && b.dataset.tab === currentTab); });
+  if (!signed) [$("pageTitle").textContent, $("pageSub").textContent] = ["Welcome", "Sign in to search, manage and monitor your organisation's knowledge."];
+  ["search", "docs", "quality"].forEach((t) => $("tab-" + t).classList.toggle("hidden", !signed || t !== currentTab));
+  $("uploadCard").classList.toggle("hidden", !canWrite());
+  const isAdmin = signed && me.role === "admin";
+  $("qualityAdmin").classList.toggle("hidden", !isAdmin);
+  $("qualityAdminOnly").classList.toggle("hidden", isAdmin);
+  if (signed) {
+    $("who").textContent = me.user_id;
+    $("userMeta").textContent = `${me.groups.length ? me.groups.join(", ") : "no groups"} · ${me.tenant_id}`;
+    $("userMeta").title = $("userMeta").textContent;
+    $("roleBadge").textContent = me.role; $("roleBadge").className = `role-badge ${me.role}`;
+    $("avatar").textContent = me.user_id.split(/[._\-@\s]/).filter(Boolean).slice(0, 2).map((p) => p[0].toUpperCase()).join("");
+  }
+}
+
+async function signIn() {
+  key = $("apikey").value.trim(); localStorage.setItem("cairn_key", key);
+  $("authMsg").innerHTML = "";
+  if (!key) { me = null; applyRole(); $("authMsg").innerHTML = `<span class="err">Enter an API key to continue.</span>`; return; }
+  $("saveKey").disabled = true;
+  try {
+    if (!(await checkServer())) { me = null; $("authMsg").innerHTML = `<span class="err">Cairn server unavailable.</span>`; return; }
+    try { me = await api("/v1/me"); }
+    catch (e) { me = null; $("authMsg").innerHTML = `<span class="err">${esc(e.message.startsWith("401") ? "Invalid or revoked API key." : e.message)}</span>`; }
+  } finally { $("saveKey").disabled = false; applyRole(); }
+  if (me) showTab(currentTab);
+}
+$("saveKey").onclick = signIn;
+$("apikey").addEventListener("keydown", (e) => { if (e.key === "Enter") signIn(); });
+$("signOut").onclick = () => {
+  key = ""; me = null; localStorage.removeItem("cairn_key"); $("apikey").value = ""; $("authMsg").innerHTML = "";
+  // Clear everything rendered for the previous key so the next user never sees it.
+  $("results").innerHTML = welcome(); $("q").value = "";
+  ["docStats", "docList", "docMsg", "uploadMsg", "metrics", "evalOut"].forEach((id) => $(id).innerHTML = "");
+  $("evalData").value = ""; $("docFilter").value = "";
+  applyRole(); $("apikey").focus();
+};
+
+function showTab(tab) {
+  currentTab = tab;
+  document.querySelectorAll("nav button").forEach((x) => x.classList.toggle("active", x.dataset.tab === tab));
+  [$("pageTitle").textContent, $("pageSub").textContent] = TABS[tab];
+  applyRole();
+  if (tab === "docs") loadDocs();
+  if (tab === "quality" && me && me.role === "admin") loadMetrics();
+  if (tab === "search") $("q").focus();
+}
+document.querySelectorAll("nav button").forEach((b) => b.onclick = () => showTab(b.dataset.tab));
+
+/* ------------------------------------------------------------------ search */
+function welcome() {
+  return `<div class="card empty"><div class="empty-icon">${icon("spark", "lg")}</div>
+    <h3>Search your knowledge base</h3>
+    <p>Ask in plain language or search by part numbers and error codes. Every result is cited to its source page and section, and filtered to documents you're allowed to see.</p>
+    <div class="chips">${EXAMPLES.map((q) => `<button class="chip" data-q="${esc(q)}">${esc(q)}</button>`).join("")}</div></div>`;
+}
+
+function renderText(text) {
+  // Render markdown tables produced by ingestion; everything else is escaped plain text.
+  const blocks = text.split(/\n{2,}/);
+  return blocks.map((blk) => {
+    const lines = blk.split("\n");
+    if (lines.length >= 2 && lines.every((l) => l.trim().startsWith("|"))) {
+      const rows = lines.filter((l) => !/^\|\s*-{2,}/.test(l.trim()) && !/^\|(-+\|)+$/.test(l.trim()))
+        .map((l) => l.trim().replace(/^\||\|$/g, "").split(/(?<!\\)\|/).map((c) => c.trim().replace(/\\\|/g, "|")));
+      return `<table class="md">${rows.map((r, i) => `<tr>${r.map((c) => i ? `<td>${esc(c)}</td>` : `<th>${esc(c)}</th>`).join("")}</tr>`).join("")}</table>`;
+    }
+    return `<div class="text">${esc(blk)}</div>`;
+  }).join("");
+}
+
+const pageLabel = (c) => c.page_start ? `p. ${c.page_start}${c.page_end && c.page_end !== c.page_start ? "–" + c.page_end : ""}` : "";
+function citeLabel(c) {
+  const p = pageLabel(c);
+  return `${c.title}${p ? ", " + p : ""}${c.section ? " — " + c.section : ""}`;
+}
+const extOf = (fn) => { const e = (fn || "").split(".").pop().toLowerCase(); return ({htm: "html", markdown: "md"})[e] || e; };
+
+async function loadImages(container, hit) {
+  for (const ref of hit.image_refs || []) {
+    try {
+      const blob = await api(`/v1/documents/${encodeURIComponent(hit.citation.doc_id)}/images/${encodeURIComponent(ref)}`);
+      const img = document.createElement("img"); img.className = "thumb"; img.alt = ref; img.title = "Click to enlarge"; img.src = URL.createObjectURL(blob);
+      container.appendChild(img);
+    } catch (e) {}
+  }
+}
+
+function renderHits(hits, queryId) {
+  if (!hits.length) return `<div class="card empty"><div class="empty-icon">${icon("search", "lg")}</div><h3>No matching passages</h3>
+    <p>No results in the documents you can access. Try different wording, switch retrieval mode, or ask an administrator whether the content has been uploaded.</p></div>`;
+  return hits.map((h) => {
+    const c = h.citation, crumbs = (c.section || "").split(" > ").filter(Boolean);
+    const reranked = h.rerank_score !== null && h.rerank_score !== undefined;
+    const tip = reranked ? `Reranker ${h.rerank_score.toFixed(4)} · fusion ${h.retrieval_score.toFixed(4)}` : `Retrieval score ${h.score.toFixed(4)}`;
+    return `
+    <article class="card hit" id="hit-${h.rank}">
+      <div class="hit-head">
+        <span class="rank">${h.rank}</span>
+        <div class="hit-title"><div class="doc-title cite">${esc(c.title)}</div>
+          ${crumbs.length ? `<div class="crumbs">${crumbs.map(esc).join(icon("chev"))}</div>` : ""}</div>
+        <div class="score" title="${esc(tip)}">${reranked ? "Relevance" : "Score"} <b>${h.score.toFixed(3)}</b><div class="bar"><span style="width:${Math.max(2, Math.min(100, h.score * 100)).toFixed(0)}%"></span></div></div>
+      </div>
+      <div class="hit-body ${h.text.length > 650 ? "clamped" : ""}">${renderText(h.text)}</div>
+      ${h.text.length > 650 ? `<button class="more" data-act="more">Show more</button>` : ""}
+      <div class="imgs"></div>
+      <div class="hit-foot">
+        <span class="ftype-tag tag">${esc(extOf(c.filename).toUpperCase())}</span>
+        ${pageLabel(c) ? `<span class="tag">${esc(pageLabel(c))}</span>` : ""}
+        ${h.kinds.map((k) => `<span class="tag">${esc(k)}</span>`).join("")}
+        <span class="hint" style="margin-left:4px">${esc(c.filename || "")}</span>
+      </div>
+    </article>`;
+  }).join("") + `<div class="card feedback" data-qid="${esc(queryId)}"><span class="grow">Were these results helpful?</span>
+      <button class="btn btn-secondary btn-sm" data-fb="1">${icon("thumb")} Yes</button>
+      <button class="btn btn-secondary btn-sm thumbs-down" data-fb="-1">${icon("thumb")} No</button></div>`;
+}
+
+async function sendFeedback(qid, rating, btn) {
+  const box = btn.closest(".feedback");
+  box.querySelectorAll("button").forEach((b) => b.disabled = true);
+  try {
+    await api("/v1/feedback", {method: "POST", json: {query_id: qid, rating}});
+    box.innerHTML = `<span class="ok-state" style="background:none;padding:0">${icon("check")} Thanks — feedback recorded. It feeds the quality dashboard.</span>`;
+  } catch (e) {
+    box.querySelectorAll("button").forEach((b) => b.disabled = false);
+    box.insertAdjacentHTML("beforeend", `<span class="err">${esc(e.message)}</span>`);
+  }
+}
+
+function skeleton(ask) {
+  const card = `<div class="card"><div class="skeleton" style="width:40%;height:14px"></div><div class="skeleton"></div><div class="skeleton" style="width:85%"></div><div class="skeleton" style="width:60%"></div></div>`;
+  return `<div class="results-bar">${ask ? "Composing a cited answer" : "Searching"}…</div>` + card + card;
+}
+
+async function doSearch(ask) {
+  const q = $("q").value.trim();
+  if (!q) { $("results").innerHTML = `<div class="callout info">${icon("info")}<div>Type a question or keywords first.</div></div>`; $("q").focus(); return; }
+  const body = {query: q, mode: $("mode").value, rerank: $("rerank").checked, top_k: parseInt($("topk").value)};
+  $("results").innerHTML = skeleton(ask);
+  $("btnSearch").disabled = $("btnAsk").disabled = true;
+  try {
+    const r = await api(ask ? "/v1/answer" : "/v1/search", {method: "POST", json: body});
+    const modeName = ({hybrid: "Hybrid", dense: "Semantic", sparse: "Keyword"})[r.mode || body.mode] || body.mode;
+    let html = "";
+    if (ask) {
+      const extractive = r.llm_provider === "extractive";
+      const raw = extractive ? r.answer.replace(/^Most relevant passages[^\n]*\n+/, "") : r.answer;
+      const answer = esc(raw).replace(/\[(\d+)\]/g, '<a class="cite-ref" data-rank="$1" href="#hit-$1">$1</a>');
+      html += `<div class="card answer ${r.abstained ? "abstain" : ""}">
+        <div class="answer-head"><span class="answer-label">${r.abstained ? icon("alert", "") + "Insufficient evidence" : icon("spark", "") + (extractive ? "Key passages" : "Answer")}</span>
+          <span class="answer-meta" title="${extractive ? "Extractive mode: the most relevant cited passages are shown verbatim. Configure CAIRN_LLM_PROVIDER for generated answers." : ""}">${extractive ? "Verbatim from sources" : esc(r.llm_provider)} · ${r.latency_ms} ms</span></div>
+        <div class="answer-text">${answer}</div>
+        ${r.citations.length ? `<div class="sources"><span>Sources</span>${r.citations.map((c, i) => `<button class="source" data-rank="${i + 1}" title="${esc(citeLabel(c))}"><b>${i + 1}</b><span>${esc(citeLabel(c))}</span></button>`).join("")}</div>` : ""}
+      </div>`;
+      html += `<div class="results-bar"><b>Supporting passages</b> · ${r.hits.length} results</div>`;
+    } else {
+      html += `<div class="results-bar"><b>${r.hits.length} results</b> · ${esc(modeName)}${r.reranked ? " + rerank" : ""} · ${r.latency_ms} ms</div>`;
+    }
+    $("results").innerHTML = html + renderHits(r.hits, r.query_id);
+    r.hits.forEach((h) => loadImages(document.querySelector(`#hit-${h.rank} .imgs`), h));
+  } catch (e) { $("results").innerHTML = `<div class="callout bad">${icon("alert")}<div>${esc(e.message)}</div></div>`; }
+  finally { $("btnSearch").disabled = $("btnAsk").disabled = false; }
+}
+$("btnSearch").onclick = () => doSearch(false);
+$("btnAsk").onclick = () => doSearch(true);
+$("q").addEventListener("keydown", (e) => { if (e.key === "Enter") doSearch(e.ctrlKey || e.metaKey); });
+
+$("results").addEventListener("click", (ev) => {
+  const chip = ev.target.closest(".chip");
+  if (chip) { $("q").value = chip.dataset.q; doSearch(true); return; }
+  const fb = ev.target.closest("[data-fb]");
+  if (fb) { sendFeedback(fb.closest(".feedback").dataset.qid, parseInt(fb.dataset.fb), fb); return; }
+  const more = ev.target.closest('[data-act="more"]');
+  if (more) { const b = more.previousElementSibling; b.classList.toggle("clamped"); more.textContent = b.classList.contains("clamped") ? "Show more" : "Show less"; return; }
+  const ref = ev.target.closest("[data-rank]");
+  if (ref) {
+    ev.preventDefault();
+    const hit = $("hit-" + ref.dataset.rank); if (!hit) return;
+    hit.scrollIntoView({behavior: "smooth", block: "center"}); hit.classList.add("flash"); setTimeout(() => hit.classList.remove("flash"), 1600);
+    return;
+  }
+  const img = ev.target.closest("img.thumb");
+  if (img) { $("lightbox").querySelector("img").src = img.src; $("lightbox").classList.remove("hidden"); }
+});
+$("lightbox").onclick = () => $("lightbox").classList.add("hidden");
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") $("lightbox").classList.add("hidden"); });
+
+/* ------------------------------------------------------------------ documents */
+function relTime(iso) {
+  const t = Date.parse(iso); if (!t) return "—";
+  const s = (Date.now() - t) / 1000;
+  if (s < 60) return "just now"; if (s < 3600) return `${Math.floor(s / 60)} min ago`;
+  if (s < 86400) return `${Math.floor(s / 3600)} h ago`; if (s < 86400 * 7) return `${Math.floor(s / 86400)} d ago`;
+  return new Date(t).toLocaleDateString(undefined, {dateStyle: "medium"});
+}
+function aclPill(a) {
+  if (a === "*") return `<span class="pill everyone" title="*">Everyone</span>`;
+  const [kind, name] = a.includes(":") ? [a.slice(0, a.indexOf(":")), a.slice(a.indexOf(":") + 1)] : ["", a];
+  return `<span class="pill ${kind === "user" ? "user" : ""}" title="${esc(a)}">${kind ? esc(kind) + ":" : ""}${esc(name)}</span>`;
+}
+function statusBadge(d) {
+  const label = ({ready: "Ready", failed: "Failed", pending: "Queued", processing: "Indexing"})[d.status] || d.status;
+  const lead = d.status === "pending" || d.status === "processing" ? `<span class="spin"></span>` : `<span class="dot"></span>`;
+  return `<span class="badge st-${esc(d.status)}">${lead}${esc(label)}</span>` +
+    (d.error ? `<div class="err">${esc(d.error)}</div>` : "") + (d.warnings.length ? `<div class="warn-note">${esc(d.warnings.join("; "))}</div>` : "");
+}
+function renderStats(docs) {
+  const ready = docs.filter((d) => d.status === "ready").length, busy = docs.filter((d) => d.status === "pending" || d.status === "processing").length;
+  const failed = docs.filter((d) => d.status === "failed").length;
+  const stat = (ic, tone, label, value, sub) => `<div class="stat"><div class="stat-icon ${tone}">${icon(ic, "")}</div><div><div class="stat-label">${label}</div><div class="stat-value">${value}</div>${sub ? `<div class="stat-sub">${sub}</div>` : ""}</div></div>`;
+  $("docStats").innerHTML =
+    stat("layers", "", "Documents", num(docs.length), "visible to this key") +
+    stat("check", "ok", "Ready", num(ready), [busy && `${busy} indexing`, failed && `${failed} failed`].filter(Boolean).join(" · ") || "all indexed") +
+    stat("blocks", "violet", "Indexed passages", num(docs.reduce((s, d) => s + d.chunk_count, 0)), "searchable chunks") +
+    stat("pages", "amber", "Pages", num(docs.reduce((s, d) => s + (d.page_count || 0), 0)), plural(docs.reduce((s, d) => s + (d.image_count || 0), 0), "figure") + " extracted");
+}
+function renderDocs() {
+  const f = $("docFilter").value.trim().toLowerCase();
+  const docs = f ? lastDocs.filter((d) => [d.title, d.filename, d.id, d.external_id || ""].some((s) => s.toLowerCase().includes(f))) : lastDocs;
+  if (!lastDocs.length) {
+    $("docList").innerHTML = `<div class="empty"><div class="empty-icon">${icon("layers", "lg")}</div><h3>No documents yet</h3><p>${canWrite() ? "Upload your first manual, policy or guide above to make it searchable." : "No documents are visible to this key yet."}</p></div>`;
+    return;
+  }
+  if (!docs.length) { $("docList").innerHTML = `<div class="empty"><p>No documents match “${esc(f)}”.</p></div>`; return; }
+  $("docList").innerHTML = `<div class="table-wrap"><table class="list"><thead><tr><th>Document</th><th>Status</th><th class="num">Chunks</th><th class="num">Pages</th><th>Access</th><th>Updated</th><th></th></tr></thead><tbody>` +
+    docs.map((d) => `<tr data-id="${esc(d.id)}" data-acl="${esc(d.acl.join(", "))}">
+      <td><div class="doc-cell"><span class="ftype ${esc(extOf(d.filename))}">${esc(extOf(d.filename).toUpperCase())}</span>
+        <div><div class="doc-name">${esc(d.title)}</div><div class="doc-sub">${esc(d.filename)} · <code>${esc(d.id)}</code>${d.external_id ? " · " + esc(d.external_id) : ""}</div></div></div></td>
+      <td>${statusBadge(d)}</td>
+      <td class="num">${num(d.chunk_count)}</td><td class="num">${d.page_count ?? "—"}</td>
+      <td class="acl-cell">${d.acl.map(aclPill).join("")}</td>
+      <td class="muted" style="white-space:nowrap" title="${esc(d.updated_at)}">${esc(relTime(d.updated_at))}</td>
+      <td class="actions">${canWrite() ? `<button class="btn btn-ghost btn-sm" data-act="acl" title="Edit access">${icon("shield")} Access</button><button class="btn btn-ghost btn-sm" data-act="del" title="Delete" style="color:var(--bad)">${icon("trash")}</button>` : ""}</td></tr>`).join("") +
+    "</tbody></table></div>";
+}
+async function loadDocs() {
+  if (document.querySelector("#docList .acl-edit")) { setTimeout(loadDocs, 2000); return; }  // don't clobber an open editor
+  if (!lastDocs.length) $("docList").innerHTML = `<div class="skeleton"></div><div class="skeleton" style="width:80%"></div>`;
+  try {
+    lastDocs = await api("/v1/documents");
+    renderStats(lastDocs); renderDocs();
+    if (lastDocs.some((d) => d.status === "pending" || d.status === "processing") && currentTab === "docs") setTimeout(loadDocs, 2000);
+  } catch (e) { $("docList").innerHTML = `<div class="callout bad">${icon("alert")}<div>${esc(e.message)}</div></div>`; }
+}
+$("docFilter").addEventListener("input", renderDocs);
+$("btnDocsRefresh").onclick = loadDocs;
+
+// Inline editors instead of prompt()/confirm(), which embedded browsers (e.g. VS Code, Electron) don't support.
+$("docList").addEventListener("click", async (ev) => {
+  const btn = ev.target.closest("button[data-act]"); if (!btn) return;
+  const row = btn.closest("tr"), id = row.dataset.id;
+  const msg = (t) => { $("docMsg").innerHTML = t ? `<div class="callout bad" style="margin-top:0">${icon("alert")}<div class="err">${esc(t)}</div></div>` : ""; };
+  const act = btn.dataset.act;
+  try {
+    if (act === "acl") {
+      row.querySelector(".acl-cell").innerHTML = `<input type="text" class="acl-edit" value="${esc(row.dataset.acl)}" title="*, group:<name>, user:<id> — comma-separated">`;
+      row.querySelector(".actions").innerHTML = `<button class="btn btn-primary btn-sm" data-act="acl-save">Save</button> <button class="btn btn-secondary btn-sm" data-act="cancel">Cancel</button>`;
+      row.querySelector(".acl-edit").focus();
+    } else if (act === "acl-save") {
+      const acl = row.querySelector(".acl-edit").value.split(",").map((s) => s.trim()).filter(Boolean);
+      await api(`/v1/documents/${encodeURIComponent(id)}`, {method: "PATCH", json: {acl}});
+      row.querySelector(".acl-edit").classList.remove("acl-edit"); msg(""); toast("Access updated — effective immediately"); loadDocs();
+    } else if (act === "del") {
+      row.querySelector(".actions").innerHTML = `<span class="confirm">Delete?</span><button class="btn btn-danger-solid btn-sm" data-act="del-yes">Yes, delete</button> <button class="btn btn-secondary btn-sm" data-act="cancel">Cancel</button>`;
+    } else if (act === "del-yes") {
+      await api(`/v1/documents/${encodeURIComponent(id)}`, {method: "DELETE"}); msg(""); toast("Document deleted"); loadDocs();
+    } else if (act === "cancel") {
+      const ed = row.querySelector(".acl-edit"); if (ed) ed.classList.remove("acl-edit");
+      msg(""); loadDocs();
+    }
+  } catch (e) { msg(e.message); }
+});
+$("docList").addEventListener("keydown", (ev) => {
+  if (!ev.target.classList.contains("acl-edit")) return;
+  const row = ev.target.closest("tr");
+  if (ev.key === "Enter") row.querySelector('[data-act="acl-save"]').click();
+  if (ev.key === "Escape") row.querySelector('[data-act="cancel"]').click();
+});
+
+function showChosen() {
+  const f = $("file").files[0];
+  $("fileChosen").classList.toggle("show", !!f);
+  $("fileName").textContent = f ? `${f.name} · ${(f.size / 1024).toFixed(f.size > 1048576 ? 0 : 1)} KB` : "";
+}
+$("file").addEventListener("change", () => { showChosen(); $("uploadMsg").innerHTML = ""; });
+["dragenter", "dragover"].forEach((t) => $("dropZone").addEventListener(t, (e) => { e.preventDefault(); $("dropZone").classList.add("drag"); }));
+["dragleave", "drop"].forEach((t) => $("dropZone").addEventListener(t, (e) => { e.preventDefault(); $("dropZone").classList.remove("drag"); }));
+$("dropZone").addEventListener("drop", (e) => { if (e.dataTransfer.files.length) { $("file").files = e.dataTransfer.files; showChosen(); } });
+
+$("btnUpload").onclick = async () => {
+  const f = $("file").files[0];
+  if (!f) { $("uploadMsg").innerHTML = `<span class="err">Choose a file first (PDF, DOCX, HTML, Markdown or TXT).</span>`; return; }
+  const fd = new FormData(); fd.append("file", f); fd.append("acl", $("acl").value);
+  if ($("extid").value.trim()) fd.append("external_id", $("extid").value.trim());
+  $("uploadMsg").innerHTML = `<span class="muted">Uploading ${esc(f.name)}…</span>`;
+  $("btnUpload").disabled = true;
+  try {
+    const d = await api("/v1/documents", {method: "POST", body: fd});
+    const text = d.status === "ready" ? `${f.name} is unchanged and already indexed (${d.id}).` : `Accepted ${f.name} as ${d.id} — indexing, status updates below.`;
+    $("uploadMsg").innerHTML = `<span style="color:var(--ok)">${esc(text)}</span>`;
+    toast(d.status === "ready" ? "Already indexed — no changes" : `${f.name} uploaded — indexing started`);
+    $("file").value = ""; $("extid").value = ""; showChosen();
+    loadDocs();
+  } catch (e) { $("uploadMsg").innerHTML = `<span class="err">${esc(e.message)}</span>`; }
+  finally { $("btnUpload").disabled = false; }
+};
+
+/* ------------------------------------------------------------------ quality */
+const pct = (x) => x === null || x === undefined ? "—" : (x * 100).toFixed(1) + "%";
+const fmtDate = (iso) => { const t = Date.parse(iso); return t ? new Date(t).toLocaleString(undefined, {dateStyle: "medium", timeStyle: "short"}) : ""; };
+const shortDate = (iso) => { const t = Date.parse(iso); return t ? new Date(t).toLocaleString(undefined, {month: "short", day: "numeric", hour: "numeric", minute: "2-digit"}) : ""; };
+const tone = (v, good, okay, higherIsBetter) => {
+  if (v === null || v === undefined) return `<span class="tone na">No data</span>`;
+  const g = higherIsBetter ? v >= good : v <= good, o = higherIsBetter ? v >= okay : v <= okay;
+  return g ? `<span class="tone ok">Healthy</span>` : o ? `<span class="tone warn">Watch</span>` : `<span class="tone bad">Action needed</span>`;
+};
+const bestOf = (summary) => Object.entries(summary).sort((a, b) => b[1].mrr - a[1].mrr || b[1].recall - a[1].recall)[0];
+
+async function loadMetrics() {
+  try {
+    const m = await api(`/v1/metrics?days=${$("days").value}`);
+    const kpi = (label, value, sub, badge = "") => `<div class="kpi-card"><div class="kpi-top"><span class="kpi-label">${label}</span>${badge}</div><div class="kpi-value">${value}</div><div class="kpi-sub">${sub}</div></div>`;
+    const period = $("days").selectedOptions[0].textContent.toLowerCase();
+    const runs = m.recent_evals;
+    $("metrics").innerHTML = `<div class="kpis">
+      ${kpi("Queries", num(m.queries), period)}
+      ${kpi("Median latency", `${m.latency_ms.p50 ?? "—"}<small>ms</small>`, `p95 ${m.latency_ms.p95 ?? "—"} ms`, tone(m.latency_ms.p95, 800, 2000, false))}
+      ${kpi("Positive feedback", pct(m.feedback.positive_rate), `${num(m.feedback.count)} ratings`, tone(m.feedback.positive_rate, 0.7, 0.4, true))}
+      ${kpi("Zero-result rate", pct(m.zero_result_rate), "searches with no accessible match", tone(m.zero_result_rate, 0.05, 0.15, false))}
+      ${kpi("Abstain rate", pct(m.abstain_rate), "answers withheld for lack of evidence", tone(m.abstain_rate, 0.1, 0.25, false))}
+      ${kpi("Avg. top score", m.avg_top_score ?? "—", "confidence of the best passage")}
+    </div>
+    <div class="two-col">
+      <div class="card"><div class="card-head"><div class="grow"><h3>Content gaps</h3><p>Questions that found nothing or were abstained on.</p></div></div>
+        ${m.content_gaps.length ? `<ul class="gap-list">${m.content_gaps.map((g) => `<li><span class="q">${esc(g.query)}</span><span class="count">×${g.count}</span></li>`).join("")}</ul>`
+          : `<div class="ok-state">${icon("check")} No content gaps detected in this period.</div>`}</div>
+      <div class="card"><div class="card-head"><div class="grow"><h3>Evaluation history</h3><p>Best configuration per benchmark run.</p></div></div>
+        ${runs.length ? `<div class="table-wrap"><table class="list"><thead><tr><th>Dataset</th><th>Run</th><th>Best config</th><th class="num">MRR</th><th class="num">nDCG@k</th><th class="num">Hit@k</th></tr></thead><tbody>${runs.map((r) => {
+          const [cfg, v] = bestOf(r.summary) || ["—", {}];
+          return `<tr title="Run ${esc(r.id)}"><td><b>${esc(r.dataset)}</b><div class="doc-sub">${plural(Object.keys(r.summary).length, "config")} · k=${r.k}</div></td><td class="muted" style="white-space:nowrap">${esc(shortDate(r.created_at))}</td><td>${esc(cfg)}</td>
+            <td class="num">${v.mrr?.toFixed(3) ?? "—"}</td><td class="num">${v.ndcg?.toFixed(3) ?? "—"}</td><td class="num">${v.hit_rate?.toFixed(3) ?? "—"}</td></tr>`;
+        }).join("")}</tbody></table></div>` : `<div class="empty" style="padding:20px"><p>No evaluation runs yet — run a benchmark below.</p></div>`}</div>
+    </div>`;
+  } catch (e) { $("metrics").innerHTML = `<div class="callout bad" style="margin:0 0 16px">${icon("alert")}<div>${esc(e.message)}</div></div>`; }
+}
+$("btnMetrics").onclick = loadMetrics;
+$("days").onchange = loadMetrics;
+
+function evalTable(run) {
+  const best = bestOf(run.summary);
+  return `<div class="eval-meta">${[`<b>${esc(run.dataset)}</b>`, "k=" + run.k, esc(fmtDate(run.created_at || "")), run.id ? `<code>${esc(run.id)}</code>` : ""].filter(Boolean).join(" · ")}</div>
+    <div class="table-wrap"><table class="list"><thead><tr><th>Configuration</th><th class="num">Hit@k</th><th class="num">Recall@k</th><th class="num">MRR</th><th class="num">nDCG@k</th><th class="num">p50 latency</th></tr></thead><tbody>` +
+    Object.entries(run.summary).map(([k, v]) => `<tr class="${best && best[0] === k ? "best-row" : ""}"><td><b>${esc(k)}</b>${best && best[0] === k ? `<span class="best-tag">Best</span>` : ""}</td><td class="num">${v.hit_rate.toFixed(3)}</td><td class="num">${v.recall.toFixed(3)}</td><td class="num">${v.mrr.toFixed(3)}</td><td class="num">${v.ndcg.toFixed(3)}</td><td class="num">${v.latency_ms_p50 ?? "—"} ms</td></tr>`).join("") +
+    "</tbody></table></div>";
+}
+$("btnEvalTemplate").onclick = () => {
+  $("evalData").value = JSON.stringify({dataset_name: "my-benchmark", k: 5, cases: [
+    {id: "example-1", query: "What does alarm E-203 mean?", relevant: [{doc: "vp300-service-manual", contains: "E-203"}]},
+    {id: "example-2", query: "NIBP leak test acceptance criteria", relevant: [{doc: "pm12-technical-guide", contains: "6 mmHg per minute"}]}]}, null, 2);
+};
+$("btnEval").onclick = async () => {
+  try {
+    let body;
+    try { body = JSON.parse($("evalData").value); } catch (e) { throw new Error("Invalid JSON: " + e.message); }
+    $("evalOut").innerHTML = `<div class="eval-meta"><span class="spin" style="color:var(--brand)"></span> Running benchmark across all configurations…</div>`;
+    $("btnEval").disabled = true;
+    const r = await api("/v1/eval", {method: "POST", json: body});
+    $("evalOut").innerHTML = evalTable({dataset: r.dataset, k: r.k, summary: r.summary, id: r.run_id}) +
+      (r.regressions.length ? `<div class="callout bad">${icon("alert")}<div><b>Regressions vs previous run:</b> ${esc(r.regressions.join("; "))}</div></div>` : "") +
+      (r.skipped.length ? `<div class="callout warn">${icon("info")}<div>Skipped: ${esc(r.skipped.join("; "))}</div></div>` : "") +
+      `<div class="callout info">${icon("check")}<div>Best configuration: <b>${esc(r.best_config)}</b></div></div>`;
+    loadMetrics();
+  } catch (e) { $("evalOut").innerHTML = `<div class="callout bad">${icon("alert")}<div>${esc(e.message)}</div></div>`; }
+  finally { $("btnEval").disabled = false; }
+};
+
+$("results").innerHTML = welcome();
+checkServer();
+if (key) signIn(); else applyRole();
+</script>
+</body>
+</html>

@@ -123,16 +123,110 @@ def test_logos_repeats_decorative_and_failures():
     stats = describe_figures(parsed, IngestionOptions(images="describe", charts="describe"), vision)
     assert vision.calls == 3  # logo once, decorative, chart; tiny image never sent
     figures = [e for e in parsed.elements if e.kind == "figure"]
-    assert [f.image_ref for f in figures] == ["a.png", "d.png"]
-    assert "Acme Medical" in figures[0].text
-    assert "| Minute |" not in figures[1].text  # charts="describe" omits the data table
+    assert [f.image_ref for f in figures] == ["d.png"]  # logos become metadata, not text
+    assert stats.brands == ["Acme Medical"]
+    assert "| Minute |" not in figures[0].text  # charts="describe" omits the data table
     assert "Caption: Figure 1" in vision.prompts[0] and "Section: Intro" in vision.prompts[0]
-    assert set(parsed.images) == {"a.png", "d.png"}  # repeats, decorative and tiny images are dropped
-    assert stats.described == 2
+    assert set(parsed.images) == {"d.png"}  # logos, repeats, decorative and tiny images are dropped
+    assert stats.described == 1
+
+    # With skip_decorative off, the first logo stays in the text (repeats are still dropped) and is still recorded.
+    kept = ParsedDocument(title="D", elements=[Element(kind="image", image_ref="a.png"), Element(kind="image", image_ref="c.png")],
+                          images={"a.png": logo, "c.png": logo})
+    stats = describe_figures(kept, IngestionOptions(images="describe", skip_decorative=False), FakeVision(answers))
+    assert [e.kind for e in kept.elements] == ["figure"] and "Acme Medical" in kept.elements[0].text
+    assert stats.brands == ["Acme Medical"]
 
     failing = ParsedDocument(title="D", elements=[Element(kind="image", image_ref="x.png")], images={"x.png": chart})
     stats = describe_figures(failing, IngestionOptions(images="describe"), FakeVision(fail=True))
     assert stats.failed == 1 and failing.elements[0].kind == "image" and "model offline" in failing.warnings[0]
+
+    # A rendered vector figure that cannot be described keeps its labels as ordinary text.
+    labelled = ParsedDocument(title="D", elements=[Element(kind="image", image_ref="v.png", text="Q1 Q2; Failures per quarter")],
+                              images={"v.png": chart})
+    describe_figures(labelled, IngestionOptions(images="describe"), FakeVision(fail=True))
+    assert [(e.kind, e.text) for e in labelled.elements] == [("image", ""), ("paragraph", "Q1 Q2; Failures per quarter")]
+
+
+def _report_pdf() -> bytes:
+    """One page with a logo image, a vector-drawn bar chart (axes, bars, tick labels, axis title) and a ruled table."""
+    doc = pymupdf.open()
+    page = doc.new_page()
+    page.insert_image(pymupdf.Rect(450, 30, 530, 110), stream=png((200, 0, 0)))
+    page.insert_text((72, 72), "Quarterly Service Report", fontsize=20)
+    page.insert_text((72, 110), "Field failures dropped sharply after the firmware update was rolled out.", fontsize=10)
+    x0, y0 = 100, 160
+    page.draw_line((x0, y0), (x0, y0 + 160))
+    page.draw_line((x0, y0 + 160), (x0 + 300, y0 + 160))
+    for i, h in enumerate([120, 90, 50, 30]):
+        page.draw_rect(pymupdf.Rect(x0 + 20 + i * 70, y0 + 160 - h, x0 + 60 + i * 70, y0 + 160), color=(0, 0, 1), fill=(0.2, 0.4, 0.8))
+        page.insert_text((x0 + 28 + i * 70, y0 + 175), f"Q{i + 1}", fontsize=8)
+    for t in range(4):
+        page.draw_line((x0 - 4, y0 + 160 - t * 40), (x0, y0 + 160 - t * 40))
+        page.insert_text((x0 - 22, y0 + 163 - t * 40), str(t * 40), fontsize=8)
+    page.insert_text((x0 + 90, y0 + 190), "Failures per quarter", fontsize=8)
+    page.insert_text((72, 390), "Figure 1: Field failures by quarter", fontsize=9)
+    page.draw_rect(pymupdf.Rect(70, 440, 520, 480), color=(0, 0, 0))  # bordered callout: not a figure
+    page.insert_text((80, 462), "Warning: disconnect power before servicing.", fontsize=10)
+    tb = pymupdf.Rect(72, 520, 400, 600)
+    for r in range(5):
+        page.draw_line((tb.x0, tb.y0 + r * 20), (tb.x1, tb.y0 + r * 20))
+    for c in range(3):
+        page.draw_line((tb.x0 + c * 164, tb.y0), (tb.x0 + c * 164, tb.y1))
+    for r, (a, b) in enumerate([("Code", "Meaning"), ("E-203", "Pump stall"), ("E-310", "Sensor fault"), ("E-404", "No flow")]):
+        page.insert_text((tb.x0 + 4, tb.y0 + r * 20 + 14), a, fontsize=9)
+        page.insert_text((tb.x0 + 168, tb.y0 + r * 20 + 14), b, fontsize=9)
+    return doc.tobytes()
+
+
+def test_vector_charts_are_rendered_only_for_transcription():
+    from cairn.ingestion.pdf import parse_pdf
+
+    data = _report_pdf()
+    plain = parse_pdf(data, "r.pdf")
+    assert not any("vec" in ref for ref in plain.images)
+    assert "Failures per quarter" in [e.text for e in plain.elements]
+
+    parsed = parse_pdf(data, "r.pdf", render_vector_graphics=True)
+    vec = [e for e in parsed.elements if e.image_ref and "vec" in e.image_ref]
+    assert len(vec) == 1 and len([r for r in parsed.images if "vec" in r]) == 1
+    assert vec[0].text.endswith("Failures per quarter") and "Q1 Q2 Q3 Q4" in vec[0].text
+    texts = [e.text for e in parsed.elements]
+    assert "Failures per quarter" not in texts  # absorbed into the figure, not duplicated
+    vec_at = next(i for i, e in enumerate(parsed.elements) if e.image_ref and "vec" in e.image_ref)
+    assert vec_at < texts.index("Figure 1: Field failures by quarter")  # chart sits before its caption
+    assert "Warning: disconnect power before servicing." in texts  # bordered callout stays text
+    assert any(e.kind == "table" and "E-203" in e.text for e in parsed.elements)  # ruled table is not a figure
+
+
+def test_vector_chart_transcription_and_logo_brands(tmp_path):
+    from cairn.models import Principal
+
+    vision = FakeVision({(200, 0, 0): {"type": "logo", "title": "Acme", "entities": ["Acme Medical", "acme medical"]}})
+    svc = make_service(tmp_path, vision=vision)
+    try:
+        admin = Principal(tenant_id=svc.meta.create_tenant("t")["id"], user_id="a", role="admin")
+        doc = svc.ingest(admin, "report.pdf", _report_pdf(), options={"images": "describe"}, metadata={"line": "VP"})
+        assert doc.status == "ready", doc.error
+        assert doc.figure_count == 1 and doc.detected_brands == ["Acme Medical"]
+        assert "Text labels inside this figure (from the PDF): 120; 80; 40" in "".join(vision.prompts)
+
+        hit = svc.search(admin, SearchRequest(query="ZQ-417 threshold failures per quarter", mode="sparse")).hits[0]
+        assert "figure" in hit.kinds and "Text in figure:" in hit.text and "Failures per quarter" in hit.text
+        assert hit.metadata == {"brands": ["Acme Medical"], "line": "VP"}
+        assert "Acme" not in hit.text  # the logo is metadata, not content
+
+        by_brand = lambda b: svc.search(admin, SearchRequest(query="failures", metadata_filter={"brands": b})).hits
+        assert by_brand("Acme Medical") and not by_brand("Other Corp")
+        svc.update_document_access(admin, doc.id, metadata={"line": "VP-2"})  # user metadata edits keep detected brands
+        assert by_brand("Acme Medical")[0].metadata == {"brands": ["Acme Medical"], "line": "VP-2"}
+
+        # Without AI transcription nothing is rendered and brands are cleared.
+        svc.reprocess_document(admin, doc.id, {"images": "attach"})
+        doc = svc.process_document(admin.tenant_id, doc.id)
+        assert doc.detected_brands == [] and doc.image_count == 1 and doc.figure_count == 0
+    finally:
+        svc.close()
 
 
 def test_ingestion_settings_and_reprocess_api(tmp_path, samples):

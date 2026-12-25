@@ -12,7 +12,7 @@ import json
 import logging
 import re
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -44,6 +44,38 @@ class FigureStats:
     skipped: int = 0
     failed: int = 0
     cached: int = 0
+    brands: list[str] = field(default_factory=list)  # organisations identified from logos, for document metadata
+
+
+_MAX_BRANDS = 20
+
+
+def _brand_names(data: dict[str, Any]) -> list[str]:
+    names = _strings(data.get("entities")) or _strings(data.get("title"))
+    return [n[:80] for n in names]
+
+
+def _add_brands(stats: FigureStats, names: list[str]) -> None:
+    seen = {b.casefold() for b in stats.brands}
+    for n in names:
+        if n.casefold() not in seen and len(stats.brands) < _MAX_BRANDS:
+            seen.add(n.casefold())
+            stats.brands.append(n)
+
+
+def _as_paragraph(el: Element) -> Element:
+    return Element(kind="paragraph", text=el.text, page=el.page)
+
+
+def _split_labels(elements: list[Element]) -> list[Element]:
+    """Rendered vector figures carry their text labels; when not transcribed, keep those labels as normal text."""
+    out: list[Element] = []
+    for e in elements:
+        if e.kind == "image" and e.text:
+            out += [e.model_copy(update={"text": ""}), _as_paragraph(e)]
+        else:
+            out.append(e)
+    return out
 
 
 def _prepare_png(blob: bytes, min_px: int, max_px: int) -> bytes | None:
@@ -178,6 +210,7 @@ def describe_figures(
             + (f"Section: {section}\n" if section else "")
             + (f"Caption: {caption}\n" if caption else "")
             + (f"Surrounding text: {neighbours}\n" if neighbours.strip() != "[IMAGE]" else "")
+            + (f"Text labels inside this figure (from the PDF): {el.text}\n" if el.text else "")
             + "\nTranscribe the attached image as specified."
         )
         try:
@@ -212,7 +245,10 @@ def describe_figures(
             continue
         stats.cached += int(cached)
         kind = str(data.get("type") or "other").lower()
-        if kind == "decorative" and options.skip_decorative:
+        if kind == "logo":
+            _add_brands(stats, _brand_names(data))
+        if kind in ("decorative", "logo") and options.skip_decorative:
+            # Logos are recorded as document metadata (brands) instead of being inserted into the text.
             stats.skipped += 1
             drop.add(idx)
             continue
@@ -220,13 +256,16 @@ def describe_figures(
         if not text or text in ("[Decorative]", "[Other]"):
             stats.skipped += 1
             continue
+        if el.text:
+            text += f"\nText in figure: {el.text}"
         parsed.elements[idx] = Element(kind="figure", text=text, page=el.page, image_ref=el.image_ref, generated_by=vision.name)
         stats.described += 1
     if drop:
         refs = {parsed.elements[i].image_ref for i in drop}
-        parsed.elements = [e for i, e in enumerate(parsed.elements) if i not in drop]
+        parsed.elements = [_as_paragraph(e) if i in drop else e for i, e in enumerate(parsed.elements) if i not in drop or e.text]
         for ref in refs:
             parsed.images.pop(ref, None)  # type: ignore[arg-type]
+    parsed.elements = _split_labels(parsed.elements)
     return stats
 
 
@@ -240,13 +279,15 @@ def apply_image_options(
     max_px: int = 1600,
 ) -> FigureStats:
     if options.images == "ignore":
-        parsed.elements = [e for e in parsed.elements if e.kind != "image"]
+        parsed.elements = [_as_paragraph(e) if e.kind == "image" else e for e in parsed.elements if e.kind != "image" or e.text]
         parsed.images.clear()
         return FigureStats()
     if options.images == "describe":
         if vision is None:
             if any(e.kind == "image" for e in parsed.elements):
                 parsed.warnings.append("image description requested but no vision model is configured; images kept as attachments")
+            parsed.elements = _split_labels(parsed.elements)
             return FigureStats()
         return describe_figures(parsed, options, vision, cache_dir, concurrency, min_px, max_px)
+    parsed.elements = _split_labels(parsed.elements)
     return FigureStats()

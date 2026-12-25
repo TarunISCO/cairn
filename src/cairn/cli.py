@@ -65,6 +65,7 @@ def cmd_ingest(args: argparse.Namespace, s: Settings) -> None:
             p, f.name, f.read_bytes(), acl=acl, external_id=f.stem if args.external_id_from_name else None, options=options
         )
         figs = f" figures={doc.figure_count}" if doc.figure_count else ""
+        figs += f" brands={','.join(doc.detected_brands)}" if doc.detected_brands else ""
         print(f"{doc.status:8} {doc.id}  chunks={doc.chunk_count:<4}{figs} {f}" + (f"  ERROR: {doc.error}" if doc.error else ""))
 
 

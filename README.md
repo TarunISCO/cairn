@@ -22,7 +22,7 @@ It isn't another RAG framework. It's the infrastructure you run for a customer: 
 |---|---|
 | Ingestion | PDF (font-based headings, `find_tables` → Markdown, figures, repeated header/footer removal), DOCX (styles, tables, images, page breaks), HTML (nav/footer stripped), Markdown and TXT. Re-uploading with the same `external_id` replaces in place; unchanged content is never re-embedded. |
 | Chunking | Chunks never cross sections. Tables are split by rows with the header repeated. Each chunk carries `Title > Section > Subsection` context and page range. Passage size presets: `small`, `standard`, `large`. |
-| Images & charts | Per-upload choice: ignore images, attach them to results, or **transcribe with AI**. A vision model (OpenAI, Azure, Anthropic, Gemini, Ollama or any OpenAI-compatible server) turns charts, diagrams and photos into searchable text, including data tables for charts, placed where the image appears before chunking. Logos and decorative repeats are filtered. Results are cached per image and model. Hits that contain generated text are labelled `generated_by`. |
+| Images & charts | Per-upload choice: ignore images, attach them to results, or **transcribe with AI**. A vision model (OpenAI, Azure, Anthropic, Gemini, Ollama or any OpenAI-compatible server) turns charts, diagrams and photos into searchable text, including data tables for charts, placed where the image appears before chunking. Charts drawn as PDF vector graphics (no embedded image) are detected, rendered with their axis labels and legend, and transcribed too. Logos are recorded as document metadata (`detected_brands`, filterable as `brands`) instead of polluting the text; decorative repeats are filtered. Results are cached per image and model. Hits that contain generated text are labelled `generated_by`. |
 | Indexing | Qdrant with named dense and sparse (BM25, IDF) vectors in one collection per embedding model. Error codes and part numbers such as `E-203`/`E203`/`MX-2210` are tokenized so they match exactly. |
 | Retrieval | `dense`, `sparse` or `hybrid` (RRF fusion), plus an optional cross-encoder or API reranker. Metadata and document filters. |
 | Answers | Grounded generation with `[n]` citations that map to hits, and abstention (`INSUFFICIENT_EVIDENCE`, empty results or low score). Without an LLM, answers are extractive. |
@@ -105,7 +105,7 @@ Options resolve in this order: system defaults (`CAIRN_INGESTION_DEFAULTS`), the
 | `images` | `ignore`, `attach`, `describe` (AI transcription; requires `CAIRN_VISION_PROVIDER`) | `attach` |
 | `charts` | `describe` (summary only), `extract_data` (summary plus a Markdown data table) | `extract_data` |
 | `ocr` | `auto` (scanned pages only), `force` (also OCR images inside text pages), `off` | `auto` |
-| `skip_decorative` | drop tiny images, logos and repeated decorations | `true` |
+| `skip_decorative` | drop tiny images, logos and repeated decorations from the text. Brands shown in logos are still saved on the document | `true` |
 | `max_images` | cap on vision calls per document | `50` |
 | `chunk_preset` | `small`, `standard`, `large` | `standard` |
 
@@ -113,6 +113,10 @@ Options resolve in this order: system defaults (`CAIRN_INGESTION_DEFAULTS`), the
 curl -s "localhost:8000/v1/documents?wait=true" -H "X-API-Key: $KEY" \
      -F file=@manual.pdf -F 'options={"images": "describe", "chunk_preset": "small"}'
 ```
+
+With `images: "describe"`, PDF pages are also scanned for vector-drawn charts and diagrams. Each one is rendered to an image together with its tick labels, axis titles and legend, transcribed, and placed before its caption. The original label text is appended to the transcription, and kept as plain text if transcription fails, so no source text is lost. Ruled tables, bordered text boxes and page backgrounds are not treated as figures.
+
+Organisations identified from logos are listed in the document's `detected_brands` and added to every chunk's metadata as `brands`, so search can be narrowed with `"metadata_filter": {"brands": "Acme Medical"}` (exact match). A user-supplied `brands` metadata key takes precedence.
 
 Re-uploading identical content with the same options is a no-op. Changing options triggers re-processing. CLI: `cairn ingest --tenant t manual.pdf --options '{"images": "describe"}'`.
 
@@ -179,7 +183,7 @@ Layout: `src/cairn/ingestion` (parsers, chunker), `index` (Qdrant and BM25), `pr
 ## Current limitations and roadmap
 
 - Scanned PDFs: there is no bundled OCR. Pages without a text layer produce a warning; Tesseract via PyMuPDF is used only if installed.
-- AI transcription covers embedded raster images. Vector-drawn charts in PDFs are not rendered for transcription yet. PPTX, XLSX/CSV and a Docling layout backend are next on the roadmap.
+- AI transcription covers embedded images and vector-drawn PDF charts. Vector detection is heuristic: very dense technical drawings spanning most of a page are skipped. PPTX, XLSX/CSV and a Docling layout backend are next on the roadmap.
 - Background ingestion uses in-process tasks. For large volumes, move it to a queue (Celery/Arq) with separate workers.
 - SQLite metadata suits a single node. Use Postgres for HA deployments.
 - Identity comes from API keys plus on-behalf-of headers. Next steps are OIDC/SAML group sync and SharePoint/Confluence/Drive connectors with ACL mirroring.

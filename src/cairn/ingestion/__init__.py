@@ -33,12 +33,14 @@ def detect_extension(filename: str, content_type: str | None = None) -> str:
     )
 
 
-def parse_document(data: bytes, filename: str, content_type: str | None = None, ocr: str = "auto") -> ParsedDocument:
+def parse_document(
+    data: bytes, filename: str, content_type: str | None = None, ocr: str = "auto", render_vector_graphics: bool = False
+) -> ParsedDocument:
     ext = detect_extension(filename, content_type)
     if ext == ".pdf":
         from cairn.ingestion.pdf import parse_pdf
 
-        return parse_pdf(data, filename, ocr=ocr)
+        return parse_pdf(data, filename, ocr=ocr, render_vector_graphics=render_vector_graphics)
     if ext == ".docx":
         from cairn.ingestion.docx_parser import parse_docx
 

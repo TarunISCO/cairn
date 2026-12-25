@@ -183,6 +183,7 @@ class DocumentInfo(BaseModel):
     page_count: int | None = None
     image_count: int = 0
     figure_count: int = 0
+    detected_brands: list[str] = Field(default_factory=list)  # organisations/brands identified from logos by the vision model
     options: dict[str, Any] = Field(default_factory=dict)
     created_at: str
     updated_at: str

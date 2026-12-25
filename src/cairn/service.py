@@ -149,6 +149,17 @@ class RetrievalService:
     def _can_read(self, principal: Principal, doc: DocumentInfo) -> bool:
         return principal.bypasses_acl or bool(set(doc.acl) & set(principal.access_tokens()))
 
+    @staticmethod
+    def _index_metadata(metadata: dict[str, Any], brands: list[str]) -> dict[str, Any]:
+        """Metadata stored on indexed chunks: user metadata plus detected logo brands (filterable as ``brands``).
+        A user-supplied ``brands`` key takes precedence."""
+        return {"brands": list(brands), **metadata} if brands else dict(metadata)
+
+    def _index_changes(self, changes: dict[str, Any], brands: list[str]) -> dict[str, Any]:
+        if "metadata" not in changes:
+            return changes
+        return {**changes, "metadata": self._index_metadata(changes["metadata"], brands)}
+
     def create_document(
         self,
         principal: Principal,
@@ -188,7 +199,7 @@ class RetrievalService:
                 if title and title != existing.title:
                     changes["title"] = title
                 if changes:
-                    self.store.set_document_payload(tenant, existing.id, changes)
+                    self.store.set_document_payload(tenant, existing.id, self._index_changes(changes, existing.detected_brands))
                     existing = self.meta.update_document(tenant, existing.id, **changes)  # type: ignore[assignment]
                 return existing, False  # type: ignore[return-value]
             doc_id = existing.id
@@ -221,7 +232,11 @@ class RetrievalService:
             opts = IngestionOptions.resolve(self.s.ingestion_defaults, doc.options)
             ddir = self._doc_dir(tenant_id, doc_id)
             source = next(ddir.glob("source.*"))
-            parsed = parse_document(source.read_bytes(), doc.filename, doc.content_type, ocr=opts.ocr)
+            # Vector-drawn charts are only worth rendering when a vision model will transcribe them.
+            render_vectors = opts.images == "describe" and self.vision is not None
+            parsed = parse_document(
+                source.read_bytes(), doc.filename, doc.content_type, ocr=opts.ocr, render_vector_graphics=render_vectors
+            )
             title = doc.title if keep_title else parsed.title
             parsed.title = title
             fig = apply_image_options(
@@ -242,7 +257,10 @@ class RetrievalService:
             texts = [c.embed_text for c in chunks]
             dense = self.embedder.embed_documents(texts)
             sparse = [encode_document(t) for t in texts]
-            payload = {"acl": doc.acl, "title": title, "filename": doc.filename, "external_id": doc.external_id, "metadata": doc.metadata}
+            payload = {
+                "acl": doc.acl, "title": title, "filename": doc.filename, "external_id": doc.external_id,
+                "metadata": self._index_metadata(doc.metadata, fig.brands),
+            }
             # Deterministic chunk ids: upsert overwrites the previous version in place, then stale tail chunks are removed.
             self.store.upsert(chunks, dense, sparse, payload)
             self.store.delete_chunks_from(tenant_id, doc_id, len(chunks))
@@ -250,6 +268,7 @@ class RetrievalService:
             return self.meta.update_document(  # type: ignore[return-value]
                 tenant_id, doc_id, status="ready", error=None, title=title, chunk_count=len(chunks),
                 page_count=parsed.page_count, image_count=len(parsed.images), figure_count=fig.described, warnings=parsed.warnings,
+                detected_brands=fig.brands,
             )
         except Exception as exc:
             log.exception("ingestion failed for %s", doc_id)
@@ -295,7 +314,7 @@ class RetrievalService:
         if title:
             changes["title"] = title
         if changes:
-            self.store.set_document_payload(principal.tenant_id, doc.id, changes)
+            self.store.set_document_payload(principal.tenant_id, doc.id, self._index_changes(changes, doc.detected_brands))
             doc = self.meta.update_document(principal.tenant_id, doc.id, **changes)  # type: ignore[assignment]
         return doc
 

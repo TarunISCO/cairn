@@ -71,6 +71,7 @@ class MetadataStore:
         "documents": {
             "options_json": "TEXT NOT NULL DEFAULT '{}'",
             "figure_count": "INTEGER NOT NULL DEFAULT 0",
+            "detected_brands_json": "TEXT NOT NULL DEFAULT '[]'",
         },
         "tenants": {"ingestion_defaults_json": "TEXT NOT NULL DEFAULT '{}'"},
     }
@@ -169,6 +170,7 @@ class MetadataStore:
             metadata=json.loads(d["metadata_json"]),
             warnings=json.loads(d["warnings_json"]),
             options=json.loads(d.get("options_json") or "{}"),
+            detected_brands=json.loads(d.get("detected_brands_json") or "[]"),
         )
 
     def insert_document(self, doc: dict[str, Any]) -> DocumentInfo:
@@ -186,7 +188,7 @@ class MetadataStore:
 
     _UPDATABLE = {
         "title", "filename", "content_type", "sha256", "acl", "metadata", "status", "error", "warnings",
-        "chunk_count", "page_count", "image_count", "figure_count", "options",
+        "chunk_count", "page_count", "image_count", "figure_count", "options", "detected_brands",
     }
 
     def update_document(self, tenant_id: str, doc_id: str, **fields: Any) -> DocumentInfo | None:
@@ -194,7 +196,7 @@ class MetadataStore:
         for k, v in fields.items():
             if k not in self._UPDATABLE:
                 raise ValueError(f"cannot update field {k}")
-            if k in ("acl", "metadata", "warnings", "options"):
+            if k in ("acl", "metadata", "warnings", "options", "detected_brands"):
                 k, v = f"{k}_json", json.dumps(v)
             sets.append(f"{k}=?")
             vals.append(v)

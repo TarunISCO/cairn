@@ -183,6 +183,10 @@ def test_tei_embeddings_and_reranker_end_to_end(tmp_path, samples):
     rr = build_reranker(s, None)
     scores = rr.score("how to clear an occlusion alarm", ["Clear the occlusion by opening the door.", "Invoice totals for Q3."])
     assert scores[0] > scores[1]
+    many = ["Invoice totals for Q3."] * 39 + ["Clear the occlusion by opening the door."]  # > TEI max batch (32)
+    many_scores = rr.score("how to clear an occlusion alarm", many)
+    assert len(many_scores) == 40 and max(range(40), key=many_scores.__getitem__) == 39
+    assert len(emb.embed_documents(["pump"] * 70)) == 70
 
     svc = RetrievalService(s, embedder=emb, reranker=rr, build_missing_providers=False)
     try:

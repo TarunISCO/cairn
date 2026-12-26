@@ -106,15 +106,20 @@ class TEIEmbedder(Embedder):
         self.s = s
         self.base_url = require(s.embedding_base_url, "CAIRN_EMBEDDING_BASE_URL", "tei").rstrip("/")
         self.headers = {"Authorization": f"Bearer {s.embedding_api_key}"} if s.embedding_api_key else None
-        super().__init__(model or self._served_model(), s.embedding_batch_size)
+        info = self._info(required=model is None)
+        # TEI rejects requests larger than its --max-client-batch-size (default 32).
+        batch = min(s.embedding_batch_size, int(info.get("max_client_batch_size") or s.embedding_batch_size))
+        super().__init__(model or str(info.get("model_id") or "tei"), batch)
 
-    def _served_model(self) -> str:
+    def _info(self, required: bool) -> dict:
         try:
             r = httpx.get(f"{self.base_url}/info", headers=self.headers, timeout=self.s.http_timeout_s)
             r.raise_for_status()
-            return str(r.json().get("model_id") or "tei")
+            return r.json()
         except (httpx.HTTPError, ValueError) as exc:
-            raise ProviderError(f"tei embedding server at {self.base_url} is unreachable: {exc}") from exc
+            if required:
+                raise ProviderError(f"tei embedding server at {self.base_url} is unreachable: {exc}") from exc
+            return {}
 
     def _embed(self, texts: list[str], is_query: bool) -> list[list[float]]:
         data = post_json(

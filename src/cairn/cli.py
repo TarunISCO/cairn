@@ -143,7 +143,7 @@ def cmd_demo(args: argparse.Namespace, s: Settings) -> None:
     for u in DEMO_USERS:
         keys[u["user_id"]], _ = svc.meta.create_api_key(tenant["id"], u["user_id"], u["groups"], u["role"], u["name"])
 
-    sample_dir = Path(args.dir)
+    sample_dir = Path(args.dir) if args.dir else s.data_dir / "samples" / "docs"
     print(f"Generating sample documents in {sample_dir} ...")
     for d in generate_samples(sample_dir):
         doc = svc.ingest(admin, d.path.name, d.path.read_bytes(), acl=d.acl, external_id=d.external_id)
@@ -220,7 +220,7 @@ def main(argv: list[str] | None = None) -> None:
 
     sp = sub.add_parser("demo", help="bootstrap a demo tenant with sample medical-equipment docs")
     sp.add_argument("--tenant", default="demo-medtech")
-    sp.add_argument("--dir", default="samples/docs")
+    sp.add_argument("--dir", help="where to write the sample files (default <data_dir>/samples/docs)")
     sp.set_defaults(fn=cmd_demo)
 
     args = parser.parse_args(argv)

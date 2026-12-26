@@ -1,23 +1,141 @@
+# Cairn reference deployment. The Cairn image is stateless; every dependency is a separate service reached through a
+# connector, so any of them can be swapped for a managed equivalent (RDS / Azure Database for PostgreSQL, Qdrant
+# Cloud / OpenSearch, S3 / Azure Blob, ElastiCache / Azure Cache, SQS / Service Bus, OpenAI / Bedrock / Azure OpenAI)
+# by changing environment variables only.
+#
+#   cp .env.example .env        # set secrets
+#   docker compose up -d --build
+#   open http://localhost:8010/ui
+name: cairn
+
+x-cairn: &cairn
+  build: .
+  image: cairn:latest
+  restart: unless-stopped
+  env_file:
+    - path: .env
+      required: false
+  environment: &cairn-env
+    CAIRN_DATABASE_URL: postgresql+psycopg://cairn:${CAIRN_POSTGRES_PASSWORD:-cairn-dev-password}@postgres:5432/cairn
+    CAIRN_VECTOR_PROVIDER: ${CAIRN_VECTOR_PROVIDER:-qdrant}
+    CAIRN_QDRANT_URL: http://qdrant:6333
+    CAIRN_QDRANT_API_KEY: ${CAIRN_QDRANT_API_KEY:-qdrant-dev-key}
+    CAIRN_STORAGE_PROVIDER: s3
+    CAIRN_S3_ENDPOINT_URL: http://minio:9000
+    CAIRN_S3_BUCKET: cairn
+    CAIRN_S3_REGION: us-east-1
+    CAIRN_S3_ACCESS_KEY_ID: cairn
+    CAIRN_S3_SECRET_ACCESS_KEY: ${CAIRN_MINIO_PASSWORD:-cairn-dev-password}
+    CAIRN_S3_CREATE_BUCKET: "true"
+    CAIRN_CACHE_PROVIDER: redis
+    CAIRN_QUEUE_PROVIDER: redis
+    CAIRN_REDIS_URL: redis://valkey:6379/0
+    CAIRN_EMBEDDING_PROVIDER: ${CAIRN_EMBEDDING_PROVIDER:-tei}
+    CAIRN_EMBEDDING_BASE_URL: ${CAIRN_EMBEDDING_BASE_URL:-http://tei-embed:80}
+    CAIRN_RERANKER_PROVIDER: ${CAIRN_RERANKER_PROVIDER:-tei}
+    CAIRN_RERANKER_BASE_URL: ${CAIRN_RERANKER_BASE_URL:-http://tei-rerank:80}
+  depends_on: &cairn-deps
+    postgres: {condition: service_healthy}
+    qdrant: {condition: service_healthy}
+    minio: {condition: service_healthy}
+    valkey: {condition: service_healthy}
+    tei-embed: {condition: service_healthy}
+    tei-rerank: {condition: service_healthy}
+
 services:
-  qdrant:
-    image: qdrant/qdrant:latest
-    restart: unless-stopped
-    ports: ["6333:6333"]
-    volumes: ["qdrant_data:/qdrant/storage"]
+  migrate:
+    <<: *cairn
+    restart: "no"
+    command: ["cairn", "migrate"]
+    depends_on:
+      postgres: {condition: service_healthy}
 
   api:
-    build: .
+    <<: *cairn
+    depends_on:
+      <<: *cairn-deps
+      migrate: {condition: service_completed_successfully}
+    ports: ["${CAIRN_PORT:-8010}:8000"]
+
+  worker:
+    <<: *cairn
+    command: ["cairn", "worker"]
+    healthcheck: {disable: true}
+    depends_on:
+      <<: *cairn-deps
+      migrate: {condition: service_completed_successfully}
+
+  # ---------------------------------------------------------------- infrastructure (replaceable by managed services)
+  postgres:
+    image: pgvector/pgvector:1.0.0-pg17
     restart: unless-stopped
-    depends_on: [qdrant]
-    env_file:
-      - path: .env
-        required: false
     environment:
-      CAIRN_QDRANT_URL: http://qdrant:6333
-      CAIRN_DATA_DIR: /data
-    ports: ["8000:8000"]
-    volumes: ["cairn_data:/data"]
+      POSTGRES_USER: cairn
+      POSTGRES_PASSWORD: ${CAIRN_POSTGRES_PASSWORD:-cairn-dev-password}
+      POSTGRES_DB: cairn
+    volumes: ["postgres_data:/var/lib/postgresql/data"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U cairn -d cairn"]
+      interval: 5s
+      retries: 30
+
+  qdrant:
+    image: qdrant/qdrant:v1.21.0
+    restart: unless-stopped
+    environment:
+      QDRANT__SERVICE__API_KEY: ${CAIRN_QDRANT_API_KEY:-qdrant-dev-key}
+    volumes: ["qdrant_data:/qdrant/storage"]
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c ':> /dev/tcp/127.0.0.1/6333' || exit 1"]
+      interval: 5s
+      retries: 30
+
+  minio:
+    image: cgr.dev/chainguard/minio@sha256:bfa661bc333439608b9b8c84e97db9c9129345c03f200de971f75ab80f97f01b
+    restart: unless-stopped
+    command: ["server", "--address", ":9000", "/data"]
+    environment:
+      MINIO_ROOT_USER: cairn
+      MINIO_ROOT_PASSWORD: ${CAIRN_MINIO_PASSWORD:-cairn-dev-password}
+    volumes: ["minio_data:/data"]
+    healthcheck:
+      test: ["CMD", "/usr/bin/minio", "--version"]
+      interval: 5s
+      retries: 30
+
+  valkey:
+    image: valkey/valkey:8.1
+    restart: unless-stopped
+    command: ["valkey-server", "--appendonly", "yes"]  # the job queue lives here: persist it
+    volumes: ["valkey_data:/data"]
+    healthcheck:
+      test: ["CMD", "valkey-cli", "ping"]
+      interval: 5s
+      retries: 30
+
+  tei-embed:
+    image: ghcr.io/huggingface/text-embeddings-inference:cpu-1.8
+    restart: unless-stopped
+    command: ["--model-id", "${CAIRN_TEI_EMBED_MODEL:-BAAI/bge-small-en-v1.5}", "--port", "80", "--max-batch-tokens", "8192"]
+    volumes: ["tei_models:/data"]
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fs http://127.0.0.1:80/health || exit 1"]
+      interval: 10s
+      retries: 60
+
+  tei-rerank:
+    image: ghcr.io/huggingface/text-embeddings-inference:cpu-1.8
+    restart: unless-stopped
+    command: ["--model-id", "${CAIRN_TEI_RERANK_MODEL:-BAAI/bge-reranker-base}", "--port", "80", "--max-batch-tokens", "4096"]
+    volumes: ["tei_models:/data"]
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fs http://127.0.0.1:80/health || exit 1"]
+      interval: 10s
+      retries: 60
 
 volumes:
+  postgres_data:
   qdrant_data:
-  cairn_data:
+  minio_data:
+  valkey_data:
+  tei_models:

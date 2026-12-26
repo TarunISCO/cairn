@@ -130,14 +130,16 @@ services:
   tei-embed:
     image: ghcr.io/huggingface/text-embeddings-inference:cpu-1.8
     profiles: ["full"]
-    command: ["--model-id", "BAAI/bge-small-en-v1.5", "--port", "80"]
+    restart: unless-stopped
+    command: ["--model-id", "BAAI/bge-small-en-v1.5", "--port", "80", "--max-batch-tokens", "8192"]
     volumes: ["tei-models:/data"]
     ports: ["127.0.0.1:58080:80"]
 
   tei-rerank:
     image: ghcr.io/huggingface/text-embeddings-inference:cpu-1.8
     profiles: ["full"]
-    command: ["--model-id", "BAAI/bge-reranker-base", "--port", "80"]
+    restart: unless-stopped
+    command: ["--model-id", "BAAI/bge-reranker-base", "--port", "80", "--max-batch-tokens", "4096"]
     volumes: ["tei-models:/data"]
     ports: ["127.0.0.1:58081:80"]
 

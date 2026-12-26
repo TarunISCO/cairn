@@ -4,6 +4,8 @@ import json
 import re
 from abc import ABC, abstractmethod
 
+import httpx
+
 from cairn.config import Settings
 from cairn.connectors.registry import Registry
 from cairn.providers.http import ProviderConfigError, post_json, require
@@ -35,20 +37,32 @@ class TEIReranker(Reranker):
         self.s = s
         self.base_url = require(s.reranker_base_url, "CAIRN_RERANKER_BASE_URL", "tei reranker").rstrip("/")
         self.headers = {"Authorization": f"Bearer {s.reranker_api_key}"} if s.reranker_api_key else None
+        self._max_batch: int | None = None
+
+    def _batch_size(self) -> int:
+        """TEI rejects requests larger than its --max-client-batch-size (default 32); read it once from /info."""
+        if self._max_batch is None:
+            try:
+                r = httpx.get(f"{self.base_url}/info", headers=self.headers, timeout=self.s.http_timeout_s)
+                r.raise_for_status()
+                self._max_batch = int(r.json().get("max_client_batch_size") or 32)
+            except (httpx.HTTPError, ValueError):
+                return 32
+        return self._max_batch
 
     def score(self, query: str, documents: list[str]) -> list[float]:
-        if not documents:
-            return []
-        data = post_json(
-            f"{self.base_url}/rerank",
-            {"query": query, "texts": documents, "truncate": True, "raw_scores": False},
-            headers=self.headers,
-            timeout=self.s.http_timeout_s,
-            provider="tei reranker",
-        )
         scores = [0.0] * len(documents)
-        for r in data:  # type: ignore[union-attr]
-            scores[r["index"]] = float(r["score"])
+        step = self._batch_size()
+        for start in range(0, len(documents), step):
+            data = post_json(
+                f"{self.base_url}/rerank",
+                {"query": query, "texts": documents[start : start + step], "truncate": True, "raw_scores": False},
+                headers=self.headers,
+                timeout=self.s.http_timeout_s,
+                provider="tei reranker",
+            )
+            for r in data:  # type: ignore[union-attr]
+                scores[start + r["index"]] = float(r["score"])
         return scores
 
 

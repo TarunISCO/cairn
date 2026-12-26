@@ -4,7 +4,7 @@ It is a thin client of the Cairn REST API: tenancy, permissions and logging are 
 same API key semantics apply to agents as to any other integration.
 
 Environment:
-  CAIRN_API_URL     Base URL of the Cairn API (default http://localhost:8000)
+  CAIRN_API_URL     Base URL of the Cairn API (default http://localhost:8010)
   CAIRN_API_KEY     API key (reader/writer/admin, or a 'service' key combined with the two below)
   CAIRN_MCP_USER    Optional: end-user id to act on behalf of (service keys only)
   CAIRN_MCP_GROUPS  Optional: comma-separated groups of that end user
@@ -148,7 +148,7 @@ def main(argv: list[str] | None = None) -> None:
     if not api_key:
         raise SystemExit("CAIRN_API_KEY is required")
     http = make_http_client(
-        os.environ.get("CAIRN_API_URL", "http://localhost:8000"), api_key, os.environ.get("CAIRN_MCP_USER"), os.environ.get("CAIRN_MCP_GROUPS")
+        os.environ.get("CAIRN_API_URL", "http://localhost:8010"), api_key, os.environ.get("CAIRN_MCP_USER"), os.environ.get("CAIRN_MCP_GROUPS")
     )
     server = build_server(http)
     if args.transport == "stdio":

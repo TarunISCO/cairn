@@ -1,3 +1,1 @@
-from cairn.index.qdrant_store import QdrantStore
-
-__all__ = ["QdrantStore"]
+﻿"""Index helpers shared by vector connectors (BM25 sparse encoding)."""

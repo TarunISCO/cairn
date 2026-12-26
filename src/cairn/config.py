@@ -14,34 +14,102 @@ def _env(*names: str) -> AliasChoices:
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_prefix="CAIRN_", env_file=".env", extra="ignore", populate_by_name=True)
 
-    # Storage
+    # Local working directory (CLI demo samples / keys, and the `local` storage connector's default root).
     data_dir: Path = Path("./data")
-    qdrant_url: str | None = None  # e.g. http://localhost:6333. If unset, an embedded Qdrant is used.
-    qdrant_api_key: str | None = None
-    qdrant_location: str | None = None  # ":memory:" for tests
+
+    # ------------------------------------------------------------------ connectors
+    # Every external dependency is reached through a connector; nothing stateful runs inside the app.
+    # Metadata DB: any SQLAlchemy URL — postgresql+psycopg://, mysql+pymysql://, mssql+pyodbc://, oracle+oracledb://
+    metadata_provider: str = "sql"
+    database_url: str = "postgresql+psycopg://cairn:cairn@localhost:5432/cairn"
+    db_pool_size: int = 10
+    db_max_overflow: int = 20
+    db_echo: bool = False
+
+    # Vector store: qdrant | pgvector | opensearch
+    vector_provider: str = "qdrant"
     collection_prefix: str = "cairn"
+    qdrant_url: str = "http://localhost:6333"
+    qdrant_api_key: str | None = None
+    pgvector_url: str | None = None  # defaults to database_url
+    pgvector_text_config: str = "simple"  # Postgres text-search configuration used for the lexical leg
+    opensearch_url: str = "http://localhost:9200"
+    opensearch_username: str | None = None
+    opensearch_password: str | None = None
+    opensearch_verify_certs: bool = True
+    opensearch_shards: int = 1
+    opensearch_replicas: int = 0
+
+    # Object storage for originals and extracted images: local | s3 | azure
+    storage_provider: str = "local"
+    storage_path: Path | None = None  # local root; defaults to <data_dir>/files (mount a volume / NFS share here)
+    storage_prefix: str = ""  # key prefix inside the bucket / container
+    s3_bucket: str = "cairn"
+    s3_endpoint_url: str | None = None  # MinIO, Cloudflare R2, GCS interop (https://storage.googleapis.com), ...
+    s3_region: str | None = None
+    s3_access_key_id: str | None = None  # otherwise the standard AWS credential chain is used
+    s3_secret_access_key: str | None = None
+    s3_create_bucket: bool = False
+    azure_storage_connection_string: str | None = None
+    azure_storage_account_url: str | None = None  # with DefaultAzureCredential / managed identity
+    azure_storage_container: str = "cairn"
+    azure_storage_create_container: bool = False
+
+    # Cache (vision transcriptions, rate limiting): memory | redis  (redis also covers Valkey, ElastiCache, Azure Cache)
+    cache_provider: str = "memory"
+    redis_url: str = "redis://localhost:6379/0"
+    cache_prefix: str = "cairn:"
+    vision_cache_ttl_s: int = 60 * 60 * 24 * 90
+
+    # Ingestion job queue: inline (in-process, dev only) | redis | sqs | azure-servicebus
+    queue_provider: str = "inline"
+    queue_name: str = "cairn-ingest"
+    queue_max_attempts: int = 3
+    queue_visibility_timeout_s: int = 900  # a job not acknowledged within this window is redelivered
+    worker_concurrency: int = 2
+    job_stale_after_s: int = 1800  # documents stuck in "processing" longer than this are re-queued
+    sqs_queue_url: str | None = None
+    sqs_dead_letter_queue_url: str | None = None
+    azure_servicebus_connection_string: str | None = None
+    azure_servicebus_queue: str | None = None  # defaults to queue_name
+
+    # AWS (SQS, Bedrock, S3 when no explicit keys) — the standard credential chain is used when keys are unset
+    aws_region: str | None = Field(default=None, validation_alias=_env("CAIRN_AWS_REGION", "AWS_REGION", "AWS_DEFAULT_REGION"))
+    aws_endpoint_url: str | None = None  # local emulators (ElasticMQ, LocalStack)
+    aws_access_key_id: str | None = None
+    aws_secret_access_key: str | None = None
+    bedrock_region: str | None = None
 
     # Platform operator key for /v1/admin endpoints
     admin_api_key: str | None = None
 
-    # Providers: embeddings
-    embedding_provider: str = "fastembed"  # hash|fastembed|sentence-transformers|openai|azure|google|voyage|cohere|ollama
+    # ------------------------------------------------------------------ model connectors
+    # Embeddings: tei | openai | openai-compatible (vLLM, LiteLLM, Infinity, LM Studio) | litellm | azure | google |
+    #             voyage | cohere | ollama | bedrock | hash (tests only)
+    embedding_provider: str = "tei"
     embedding_model: str | None = None
-    embedding_dim: int | None = None  # optional output dimension (openai/google/voyage support truncation)
-    embedding_batch_size: int = 64
+    embedding_base_url: str | None = None  # TEI / OpenAI-compatible server, e.g. http://tei-embed:80
+    embedding_api_key: str | None = None
+    embedding_dim: int | None = None  # optional output dimension (openai/google/voyage/bedrock support truncation)
+    embedding_batch_size: int = 32
 
-    # Providers: answer generation LLM
-    llm_provider: str = "none"  # none|openai|azure|anthropic|google|ollama
+    # Answer generation LLM: none | openai | openai-compatible | litellm | azure | anthropic | google | ollama | bedrock
+    llm_provider: str = "none"
     llm_model: str | None = None
+    llm_base_url: str | None = None
+    llm_api_key: str | None = None
     llm_max_tokens: int = 800
     llm_temperature: float | None = None
 
-    # Providers: reranker
-    reranker_provider: str = "none"  # none|fastembed|cohere|voyage|llm
+    # Reranker: none | tei | cohere | cohere-compatible (Infinity, LiteLLM, Jina) | voyage | llm
+    reranker_provider: str = "none"
     reranker_model: str | None = None
+    reranker_base_url: str | None = None
+    reranker_api_key: str | None = None
 
-    # Providers: vision model for image/chart transcription (ingestion option images=describe)
-    vision_provider: str = "none"  # none|openai|azure|anthropic|google|ollama  (openai also covers vLLM/LM Studio via base URL)
+    # Vision model for image/chart transcription (ingestion option images=describe):
+    # none | openai | openai-compatible | litellm | azure | anthropic | google | ollama | bedrock
+    vision_provider: str = "none"
     vision_model: str | None = None
     vision_base_url: str | None = None  # override for OpenAI-compatible servers, e.g. http://localhost:8001/v1
     vision_api_key: str | None = None  # override; otherwise the provider's standard key is used
@@ -89,12 +157,8 @@ class Settings(BaseSettings):
     http_timeout_s: float = 60.0
 
     @property
-    def files_dir(self) -> Path:
-        return self.data_dir / "files"
-
-    @property
-    def metadata_db_path(self) -> Path:
-        return self.data_dir / "cairn.sqlite3"
+    def local_storage_root(self) -> Path:
+        return self.storage_path or (self.data_dir / "files")
 
 
 @lru_cache

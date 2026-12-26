@@ -3,18 +3,32 @@ from __future__ import annotations
 import hashlib
 import logging
 import re
-import shutil
+import threading
 import time
 import uuid
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
+import httpx
+
 from cairn.config import Settings
-from cairn.index.qdrant_store import QdrantStore
+from cairn.connectors import (
+    Cache,
+    JobQueue,
+    MetadataStore,
+    ObjectStore,
+    VectorStore,
+    build_cache,
+    build_metadata_store,
+    build_object_store,
+    build_queue,
+    build_vector_store,
+)
+from cairn.errors import ProviderConfigError, ProviderError
 from cairn.index.sparse import encode_document, encode_query
 from cairn.ingestion import chunk_document, detect_extension, parse_document
 from cairn.ingestion.figures import apply_image_options
-from cairn.metadata import MetadataStore
 from cairn.models import (
     CHUNK_PRESETS,
     AnswerRequest,
@@ -52,6 +66,19 @@ class NotFound(Exception):
     pass
 
 
+_IMAGE_TYPES = {"png": "image/png", "jpg": "image/jpeg", "jpeg": "image/jpeg", "gif": "image/gif", "webp": "image/webp",
+                "bmp": "image/bmp", "tif": "image/tiff", "tiff": "image/tiff", "svg": "image/svg+xml", "emf": "image/emf", "wmf": "image/wmf"}
+
+
+def is_transient(exc: BaseException) -> bool:
+    """Errors worth retrying: infrastructure / provider outages, not bad documents or bad configuration."""
+    if isinstance(exc, ProviderConfigError):
+        return False
+    return isinstance(exc, (ProviderError, ConnectionError, TimeoutError, httpx.TransportError)) or type(exc).__module__.split(".")[0] in (
+        "sqlalchemy", "psycopg", "redis", "botocore", "urllib3", "qdrant_client", "azure",
+    ) and "Integrity" not in type(exc).__name__
+
+
 def _ocr_available() -> bool:
     try:
         import pymupdf
@@ -78,6 +105,8 @@ def normalize_acl(acl: list[str] | None) -> list[str]:
 
 
 class RetrievalService:
+    """Business logic. Every external dependency is a connector (injected, or built from settings)."""
+
     def __init__(
         self,
         settings: Settings,
@@ -86,21 +115,32 @@ class RetrievalService:
         reranker: Reranker | None = None,
         build_missing_providers: bool = True,
         vision: VisionModel | None = None,
+        *,
+        meta: MetadataStore | None = None,
+        store: VectorStore | None = None,
+        storage: ObjectStore | None = None,
+        cache: Cache | None = None,
+        queue: JobQueue | None = None,
     ):
         self.s = settings
-        settings.data_dir.mkdir(parents=True, exist_ok=True)
-        settings.files_dir.mkdir(parents=True, exist_ok=True)
         self.embedder = embedder or build_embedder(settings)
         self.llm = llm if (llm is not None or not build_missing_providers) else build_llm(settings)
         self.reranker = reranker if (reranker is not None or not build_missing_providers) else build_reranker(settings, self.llm)
         self.vision = vision if (vision is not None or not build_missing_providers) else build_vision(settings)
         IngestionOptions.resolve(settings.ingestion_defaults)  # fail fast on invalid CAIRN_INGESTION_DEFAULTS
-        self.store = QdrantStore(settings, self.embedder.name, self.embedder.dim)
-        self.meta = MetadataStore(settings.metadata_db_path)
+        self.meta = meta or build_metadata_store(settings)
+        self.store = store or build_vector_store(settings, self.embedder.name, self.embedder.dim)
+        self.storage = storage or build_object_store(settings)
+        self.cache = cache or build_cache(settings)
+        self.queue = queue or build_queue(settings)
+        self.queue.attach(self.handle_job)
 
     def close(self) -> None:
-        self.store.close()
-        self.meta.close()
+        for c in (self.queue, self.store, self.storage, self.cache, self.meta):
+            try:
+                c.close()
+            except Exception:
+                log.debug("error closing %s", type(c).__name__, exc_info=True)
 
     def info(self) -> dict[str, Any]:
         return {
@@ -110,8 +150,25 @@ class RetrievalService:
             "reranker": self.reranker.name if self.reranker else None,
             "vision": self.vision.name if self.vision else None,
             "collection": self.store.collection,
-            "qdrant": self.s.qdrant_url or self.s.qdrant_location or "embedded",
+            "connectors": {
+                "metadata": getattr(self.meta, "provider", type(self.meta).__name__),
+                "vector": self.store.provider,
+                "storage": self.storage.provider,
+                "cache": self.cache.provider,
+                "queue": self.queue.provider,
+            },
         }
+
+    def readiness(self) -> dict[str, str]:
+        """Ping every connector; values are "ok" or a short error."""
+        out: dict[str, str] = {}
+        for name, c in (("metadata", self.meta), ("vector", self.store), ("storage", self.storage), ("cache", self.cache), ("queue", self.queue)):
+            try:
+                c.ping()
+                out[name] = "ok"
+            except Exception as exc:
+                out[name] = f"{type(exc).__name__}: {str(exc)[:200]}"
+        return out
 
     # ------------------------------------------------------------------ ingestion settings
     def ingestion_capabilities(self) -> dict[str, Any]:
@@ -143,8 +200,12 @@ class RetrievalService:
         return IngestionOptions.resolve(self.s.ingestion_defaults, self.tenant_ingestion_defaults(principal), overrides)
 
     # ------------------------------------------------------------------ documents
-    def _doc_dir(self, tenant_id: str, doc_id: str) -> Path:
-        return self.s.files_dir / tenant_id / doc_id
+    @staticmethod
+    def _doc_prefix(tenant_id: str, doc_id: str) -> str:
+        return f"{tenant_id}/{doc_id}/"
+
+    def _source_key(self, doc: DocumentInfo) -> str:
+        return f"{self._doc_prefix(doc.tenant_id, doc.id)}source{detect_extension(doc.filename, doc.content_type)}"
 
     def _can_read(self, principal: Principal, doc: DocumentInfo) -> bool:
         return principal.bypasses_acl or bool(set(doc.acl) & set(principal.access_tokens()))
@@ -215,45 +276,42 @@ class RetrievalService:
                  "filename": filename, "content_type": content_type, "sha256": sha, "acl": acl_n, "metadata": metadata or {},
                  "options": opts.model_dump()}
             )
-        ddir = self._doc_dir(tenant, doc_id)
-        if ddir.exists():
-            shutil.rmtree(ddir)
-        ddir.mkdir(parents=True)
-        (ddir / f"source{ext}").write_bytes(data)
+        self.storage.delete_prefix(self._doc_prefix(tenant, doc_id))
+        self.storage.put(f"{self._doc_prefix(tenant, doc_id)}source{ext}", data, content_type)
         return doc, True  # type: ignore[return-value]
 
-    def process_document(self, tenant_id: str, doc_id: str, keep_title: bool = False) -> DocumentInfo:
+    def process_document(
+        self, tenant_id: str, doc_id: str, keep_title: bool = False, attempt: int = 1, final: bool = True
+    ) -> DocumentInfo | None:
+        """Parse → describe figures → chunk → embed → index. With ``final=False`` transient failures (model / infra
+        outages) are re-raised so the queue retries the job; otherwise the document is marked failed."""
         doc = self.meta.get_document(tenant_id, doc_id)
         if not doc:
-            raise NotFound(doc_id)
+            return None  # deleted while queued
         self.meta.update_document(tenant_id, doc_id, status="processing")
         t0 = time.perf_counter()
         try:
             opts = IngestionOptions.resolve(self.s.ingestion_defaults, doc.options)
-            ddir = self._doc_dir(tenant_id, doc_id)
-            source = next(ddir.glob("source.*"))
+            data = self.storage.get(self._source_key(doc))
+            if data is None:
+                raise FileNotFoundError("original file is missing from object storage")
             # Vector-drawn charts are only worth rendering when a vision model will transcribe them.
             render_vectors = opts.images == "describe" and self.vision is not None
-            parsed = parse_document(
-                source.read_bytes(), doc.filename, doc.content_type, ocr=opts.ocr, render_vector_graphics=render_vectors
-            )
+            parsed = parse_document(data, doc.filename, doc.content_type, ocr=opts.ocr, render_vector_graphics=render_vectors)
             title = doc.title if keep_title else parsed.title
             parsed.title = title
             fig = apply_image_options(
-                parsed, opts, self.vision, cache_dir=self.s.data_dir / "vision_cache", concurrency=self.s.vision_concurrency,
-                min_px=self.s.vision_min_image_px, max_px=self.s.vision_max_image_px,
+                parsed, opts, self.vision, cache=self.cache, concurrency=self.s.vision_concurrency,
+                min_px=self.s.vision_min_image_px, max_px=self.s.vision_max_image_px, cache_ttl_s=self.s.vision_cache_ttl_s,
             )
             max_words, overlap = CHUNK_PRESETS.get(opts.chunk_preset, (self.s.chunk_max_words, self.s.chunk_overlap_words))
             chunks = chunk_document(parsed, doc_id, tenant_id, max_words, overlap)
             if not chunks:
                 raise ValueError("no extractable text found (scanned document without OCR?)")
-            images_dir = ddir / "images"
-            if images_dir.exists():
-                shutil.rmtree(images_dir)
-            if parsed.images:
-                images_dir.mkdir()
-                for ref, blob in parsed.images.items():
-                    (images_dir / ref).write_bytes(blob)
+            images_prefix = f"{self._doc_prefix(tenant_id, doc_id)}images/"
+            self.storage.delete_prefix(images_prefix)
+            for ref, blob in parsed.images.items():
+                self.storage.put(images_prefix + ref, blob, _IMAGE_TYPES.get(ref.rsplit(".", 1)[-1].lower()))
             texts = [c.embed_text for c in chunks]
             dense = self.embedder.embed_documents(texts)
             sparse = [encode_document(t) for t in texts]
@@ -271,8 +329,47 @@ class RetrievalService:
                 detected_brands=fig.brands,
             )
         except Exception as exc:
+            if not final and is_transient(exc):
+                log.warning("ingestion of %s hit a transient error (attempt %d), will retry: %s", doc_id, attempt, exc)
+                self.meta.update_document(tenant_id, doc_id, status="pending", error=f"retrying after attempt {attempt}: {type(exc).__name__}: {str(exc)[:300]}")
+                raise
             log.exception("ingestion failed for %s", doc_id)
-            return self.meta.update_document(tenant_id, doc_id, status="failed", error=f"{type(exc).__name__}: {exc}")  # type: ignore[return-value]
+            return self.meta.update_document(tenant_id, doc_id, status="failed", error=f"{type(exc).__name__}: {exc}")
+
+    # ------------------------------------------------------------------ background jobs
+    def submit_processing(self, tenant_id: str, doc_id: str, keep_title: bool = False) -> None:
+        """Queue a document for ingestion (executed by `cairn worker` or, with the inline queue, in-process)."""
+        self.queue.enqueue({"type": "process_document", "tenant_id": tenant_id, "doc_id": doc_id, "keep_title": keep_title})
+
+    def handle_job(self, job: dict[str, Any], attempt: int = 1, final: bool = True) -> None:
+        if job.get("type") != "process_document":
+            log.error("unknown job type %r; dropping", job.get("type"))
+            return
+        self.process_document(job["tenant_id"], job["doc_id"], bool(job.get("keep_title")), attempt=attempt, final=final)
+
+    def recover_stale_jobs(self, include_pending: bool = False) -> int:
+        """Re-queue documents whose job was lost: stuck in ``processing`` past ``job_stale_after_s`` and, for
+        non-durable queues (inline) after a restart, everything still ``pending``."""
+        cutoff = datetime.now(timezone.utc) - timedelta(seconds=self.s.job_stale_after_s)
+        found = self.meta.find_stale_documents(["processing"], cutoff)
+        if include_pending:
+            found += self.meta.find_stale_documents(["pending"], None)
+        for tenant_id, doc_id in dict.fromkeys(found):
+            self.meta.update_document(tenant_id, doc_id, status="pending")
+            self.submit_processing(tenant_id, doc_id, keep_title=True)
+        if found:
+            log.info("re-queued %d interrupted ingestion jobs", len(found))
+        return len(found)
+
+    def run_worker(self, stop: threading.Event, concurrency: int | None = None) -> None:
+        """Consume ingestion jobs until ``stop`` is set (``cairn worker``)."""
+        n = max(1, concurrency or self.s.worker_concurrency)
+        threads = [threading.Thread(target=self.queue.consume, args=(self.handle_job, stop), name=f"cairn-worker-{i}", daemon=True) for i in range(n)]
+        for t in threads:
+            t.start()
+        log.info("worker started: %d consumers on %s queue '%s'", n, self.queue.provider, self.s.queue_name)
+        for t in threads:
+            t.join()
 
     def reprocess_document(
         self, principal: Principal, doc_id: str, options: dict[str, Any] | None = None
@@ -288,10 +385,11 @@ class RetrievalService:
 
     def ingest(self, principal: Principal, filename: str, data: bytes, **kwargs: Any) -> DocumentInfo:
         doc, needs = self.create_document(principal, filename, data, **kwargs)
-        return self.process_document(principal.tenant_id, doc.id, keep_title=bool(kwargs.get("title"))) if needs else doc
+        return self.process_document(principal.tenant_id, doc.id, keep_title=bool(kwargs.get("title"))) if needs else doc  # type: ignore[return-value]
 
-    def list_documents(self, principal: Principal) -> list[DocumentInfo]:
-        return [d for d in self.meta.list_documents(principal.tenant_id) if self._can_read(principal, d)]
+    def list_documents(self, principal: Principal, limit: int | None = None, offset: int = 0) -> list[DocumentInfo]:
+        docs = [d for d in self.meta.list_documents(principal.tenant_id) if self._can_read(principal, d)]
+        return docs[offset : offset + limit] if limit is not None else docs[offset:]
 
     def get_document(self, principal: Principal, doc_id: str) -> DocumentInfo:
         doc = self.meta.get_document(principal.tenant_id, doc_id)
@@ -324,16 +422,16 @@ class RetrievalService:
         doc = self.get_document(principal, doc_id)
         self.store.delete_document(principal.tenant_id, doc.id)
         self.meta.delete_document(principal.tenant_id, doc.id)
-        shutil.rmtree(self._doc_dir(principal.tenant_id, doc.id), ignore_errors=True)
+        self.storage.delete_prefix(self._doc_prefix(principal.tenant_id, doc.id))
 
-    def document_image_path(self, principal: Principal, doc_id: str, ref: str) -> Path:
+    def document_image(self, principal: Principal, doc_id: str, ref: str) -> tuple[bytes, str]:
         doc = self.get_document(principal, doc_id)
         if not re.fullmatch(r"[\w\-]+\.[a-z0-9]+", ref):
             raise NotFound(ref)
-        path = self._doc_dir(principal.tenant_id, doc.id) / "images" / ref
-        if not path.is_file():
+        data = self.storage.get(f"{self._doc_prefix(principal.tenant_id, doc.id)}images/{ref}")
+        if data is None:
             raise NotFound(ref)
-        return path
+        return data, _IMAGE_TYPES.get(ref.rsplit(".", 1)[-1], "application/octet-stream")
 
     def document_chunks(self, principal: Principal, doc_id: str, start: int = 0, limit: int = 50) -> list[dict[str, Any]]:
         doc = self.get_document(principal, doc_id)
@@ -383,6 +481,7 @@ class RetrievalService:
         points = self.store.search(
             principal.tenant_id,
             None if principal.bypasses_acl else principal.access_tokens(),
+            req.query,
             dense,
             sparse,
             req.mode,
@@ -391,7 +490,7 @@ class RetrievalService:
             doc_ids=req.doc_ids,
             metadata_filter=req.metadata_filter,
         )
-        hits = [self._to_hit(i + 1, p.payload or {}, str(p.id), float(p.score)) for i, p in enumerate(points)]
+        hits = [self._to_hit(i + 1, p.payload, p.id, p.score) for i, p in enumerate(points)]
         if rerank and hits:
             scores = self.reranker.score(req.query, [f"{h.citation.title} — {h.citation.section}\n{h.text}" for h in hits])  # type: ignore[union-attr]
             for h, sc in zip(hits, scores, strict=True):

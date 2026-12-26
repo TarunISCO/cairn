@@ -5,8 +5,11 @@ import math
 import re
 from abc import ABC, abstractmethod
 
+import httpx
+
 from cairn.config import Settings
-from cairn.providers.http import ProviderConfigError, post_json, require
+from cairn.connectors.registry import Registry
+from cairn.providers.http import ProviderConfigError, ProviderError, post_json, require
 
 
 class Embedder(ABC):
@@ -64,59 +67,95 @@ class HashEmbedder(Embedder):
         return vectors
 
 
-class FastEmbedEmbedder(Embedder):
-    provider = "fastembed"
-
-    def __init__(self, model: str = "BAAI/bge-small-en-v1.5", batch_size: int = 64, cache_dir: str | None = None):
-        super().__init__(model, batch_size)
-        try:
-            from fastembed import TextEmbedding
-        except ImportError as exc:
-            raise ProviderConfigError("fastembed is not installed: pip install 'cairn-kb[local]'") from exc
-        self._model = TextEmbedding(model_name=model, cache_dir=cache_dir)
-
-    def _embed(self, texts: list[str], is_query: bool) -> list[list[float]]:
-        gen = self._model.query_embed(texts) if is_query else self._model.passage_embed(texts, batch_size=self.batch_size)
-        return [v.tolist() for v in gen]
-
-
-class SentenceTransformersEmbedder(Embedder):
-    provider = "sentence-transformers"
-
-    def __init__(self, model: str = "BAAI/bge-small-en-v1.5", batch_size: int = 32):
-        super().__init__(model, batch_size)
-        try:
-            from sentence_transformers import SentenceTransformer
-        except ImportError as exc:
-            raise ProviderConfigError("sentence-transformers is not installed: pip install 'cairn-kb[st]'") from exc
-        self._model = SentenceTransformer(model)
-
-    def _embed(self, texts: list[str], is_query: bool) -> list[list[float]]:
-        return self._model.encode(texts, normalize_embeddings=True, batch_size=self.batch_size).tolist()
-
-
 class OpenAIEmbedder(Embedder):
-    """OpenAI and any OpenAI-compatible endpoint (vLLM, LM Studio, Together, Mistral, ...) via base_url."""
+    """OpenAI and any OpenAI-compatible endpoint (vLLM, LiteLLM, Infinity, LM Studio, Together, Mistral, ...)."""
 
     provider = "openai"
 
-    def __init__(self, s: Settings, model: str = "text-embedding-3-small"):
+    def __init__(self, s: Settings, model: str = "text-embedding-3-small", compatible: bool = False):
         super().__init__(model, s.embedding_batch_size)
         self.s = s
-        self.api_key = require(s.openai_api_key, "OPENAI_API_KEY", "openai")
+        if compatible:
+            self.provider = "openai-compatible"
+            self.base_url = require(s.embedding_base_url, "CAIRN_EMBEDDING_BASE_URL", "openai-compatible").rstrip("/")
+            self.api_key = s.embedding_api_key or ""
+        else:
+            self.base_url = (s.embedding_base_url or s.openai_base_url).rstrip("/")
+            self.api_key = require(s.embedding_api_key or s.openai_api_key, "OPENAI_API_KEY", "openai")
 
     def _embed(self, texts: list[str], is_query: bool) -> list[list[float]]:
         payload: dict = {"model": self.model, "input": texts}
         if self.s.embedding_dim:
             payload["dimensions"] = self.s.embedding_dim
         data = post_json(
-            f"{self.s.openai_base_url.rstrip('/')}/embeddings",
+            f"{self.base_url}/embeddings",
             payload,
-            headers={"Authorization": f"Bearer {self.api_key}"},
+            headers={"Authorization": f"Bearer {self.api_key}"} if self.api_key else None,
             timeout=self.s.http_timeout_s,
-            provider="openai",
+            provider=self.provider,
         )
         return [d["embedding"] for d in sorted(data["data"], key=lambda d: d["index"])]
+
+
+class TEIEmbedder(Embedder):
+    """Hugging Face Text Embeddings Inference (self-hosted, CPU or GPU; also SageMaker / HF Inference Endpoints)."""
+
+    provider = "tei"
+
+    def __init__(self, s: Settings, model: str | None = None):
+        self.s = s
+        self.base_url = require(s.embedding_base_url, "CAIRN_EMBEDDING_BASE_URL", "tei").rstrip("/")
+        self.headers = {"Authorization": f"Bearer {s.embedding_api_key}"} if s.embedding_api_key else None
+        super().__init__(model or self._served_model(), s.embedding_batch_size)
+
+    def _served_model(self) -> str:
+        try:
+            r = httpx.get(f"{self.base_url}/info", headers=self.headers, timeout=self.s.http_timeout_s)
+            r.raise_for_status()
+            return str(r.json().get("model_id") or "tei")
+        except (httpx.HTTPError, ValueError) as exc:
+            raise ProviderError(f"tei embedding server at {self.base_url} is unreachable: {exc}") from exc
+
+    def _embed(self, texts: list[str], is_query: bool) -> list[list[float]]:
+        data = post_json(
+            f"{self.base_url}/embed",
+            {"inputs": texts, "normalize": True, "truncate": True},
+            headers=self.headers,
+            timeout=self.s.http_timeout_s,
+            provider="tei",
+        )
+        return data  # type: ignore[return-value]
+
+
+class BedrockEmbedder(Embedder):
+    """Amazon Bedrock — Titan Text Embeddings v2 and Cohere Embed models."""
+
+    provider = "bedrock"
+
+    def __init__(self, s: Settings, model: str = "amazon.titan-embed-text-v2:0"):
+        from cairn.providers.bedrock import bedrock_client
+
+        super().__init__(model, min(s.embedding_batch_size, 96))
+        self.s = s
+        self.client = bedrock_client(s)
+
+    def _invoke(self, body: dict) -> dict:
+        from cairn.providers.bedrock import invoke_json
+
+        return invoke_json(self.client, self.model, body)
+
+    def _embed(self, texts: list[str], is_query: bool) -> list[list[float]]:
+        if "cohere" in self.model:
+            body: dict = {"texts": texts, "input_type": "search_query" if is_query else "search_document", "embedding_types": ["float"]}
+            out = self._invoke(body)["embeddings"]
+            return out["float"] if isinstance(out, dict) else out
+        vecs = []
+        for t in texts:  # Titan embeds one text per call
+            body = {"inputText": t, "normalize": True}
+            if self.s.embedding_dim:
+                body["dimensions"] = self.s.embedding_dim
+            vecs.append(self._invoke(body)["embedding"])
+        return vecs
 
 
 class AzureOpenAIEmbedder(Embedder):
@@ -241,30 +280,38 @@ class OllamaEmbedder(Embedder):
         return data["embeddings"]
 
 
+EMBEDDINGS: Registry[Embedder] = Registry("embeddings")
+
+
+def _anthropic(s: Settings) -> Embedder:
+    raise ProviderConfigError(
+        "Anthropic does not offer an embeddings API. Use CAIRN_EMBEDDING_PROVIDER=voyage (Anthropic's recommended "
+        "embedding partner) and CAIRN_LLM_PROVIDER=anthropic for answer generation."
+    )
+
+
+def _removed(s: Settings) -> Embedder:
+    raise ProviderConfigError(
+        f"in-process embedding models ('{s.embedding_provider}') were removed: run the model as a service, e.g. "
+        "CAIRN_EMBEDDING_PROVIDER=tei with Hugging Face Text Embeddings Inference (see docker-compose.yml)."
+    )
+
+
+EMBEDDINGS.register("hash")(lambda s: HashEmbedder(dim=s.embedding_dim or 384))
+EMBEDDINGS.register("tei", "text-embeddings-inference")(lambda s: TEIEmbedder(s, s.embedding_model))
+EMBEDDINGS.register("openai")(lambda s: OpenAIEmbedder(s, s.embedding_model or "text-embedding-3-small"))
+EMBEDDINGS.register("openai-compatible", "litellm", "vllm", "infinity", "lmstudio")(
+    lambda s: OpenAIEmbedder(s, require(s.embedding_model, "CAIRN_EMBEDDING_MODEL", s.embedding_provider), compatible=True)
+)
+EMBEDDINGS.register("azure", "azure-openai")(lambda s: AzureOpenAIEmbedder(s, s.embedding_model))
+EMBEDDINGS.register("google", "gemini")(lambda s: GoogleEmbedder(s, s.embedding_model or "gemini-embedding-001"))
+EMBEDDINGS.register("voyage")(lambda s: VoyageEmbedder(s, s.embedding_model or "voyage-3.5"))
+EMBEDDINGS.register("cohere")(lambda s: CohereEmbedder(s, s.embedding_model or "embed-v4.0"))
+EMBEDDINGS.register("ollama")(lambda s: OllamaEmbedder(s, s.embedding_model or "nomic-embed-text"))
+EMBEDDINGS.register("bedrock", "aws-bedrock")(lambda s: BedrockEmbedder(s, s.embedding_model or "amazon.titan-embed-text-v2:0"))
+EMBEDDINGS.register("anthropic")(_anthropic)
+EMBEDDINGS.register("fastembed", "local", "sentence-transformers", "st")(_removed)
+
+
 def build_embedder(s: Settings) -> Embedder:
-    p = s.embedding_provider.lower()
-    m = s.embedding_model
-    if p == "hash":
-        return HashEmbedder(dim=s.embedding_dim or 384)
-    if p in ("fastembed", "local"):
-        return FastEmbedEmbedder(m or "BAAI/bge-small-en-v1.5", s.embedding_batch_size, str(s.data_dir / "models"))
-    if p in ("sentence-transformers", "st"):
-        return SentenceTransformersEmbedder(m or "BAAI/bge-small-en-v1.5")
-    if p == "openai":
-        return OpenAIEmbedder(s, m or "text-embedding-3-small")
-    if p in ("azure", "azure-openai"):
-        return AzureOpenAIEmbedder(s, m)
-    if p in ("google", "gemini"):
-        return GoogleEmbedder(s, m or "gemini-embedding-001")
-    if p == "voyage":
-        return VoyageEmbedder(s, m or "voyage-3.5")
-    if p == "cohere":
-        return CohereEmbedder(s, m or "embed-v4.0")
-    if p == "ollama":
-        return OllamaEmbedder(s, m or "nomic-embed-text")
-    if p == "anthropic":
-        raise ProviderConfigError(
-            "Anthropic does not offer an embeddings API. Use CAIRN_EMBEDDING_PROVIDER=voyage (Anthropic's recommended "
-            "embedding partner) and CAIRN_LLM_PROVIDER=anthropic for answer generation."
-        )
-    raise ProviderConfigError(f"Unknown embedding provider '{s.embedding_provider}'")
+    return EMBEDDINGS.create(s.embedding_provider, s)

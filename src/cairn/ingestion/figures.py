@@ -13,9 +13,9 @@ import logging
 import re
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
-from pathlib import Path
 from typing import Any
 
+from cairn.connectors.cache import Cache
 from cairn.models import Element, IngestionOptions, ParsedDocument
 from cairn.providers.vision import VisionModel
 
@@ -167,10 +167,11 @@ def describe_figures(
     parsed: ParsedDocument,
     options: IngestionOptions,
     vision: VisionModel,
-    cache_dir: Path | None = None,
+    cache: Cache | None = None,
     concurrency: int = 4,
     min_px: int = 64,
     max_px: int = 1600,
+    cache_ttl_s: int | None = None,
 ) -> FigureStats:
     """Replace image elements with ``figure`` elements holding the model's transcription (in place)."""
     stats = FigureStats()
@@ -180,8 +181,6 @@ def describe_figures(
         targets = targets[: options.max_images]
     if not targets:
         return stats
-    if cache_dir:
-        cache_dir.mkdir(parents=True, exist_ok=True)
 
     # Identical images (e.g. a logo on every page) are transcribed once.
     by_blob: dict[str, list[int]] = {}
@@ -198,13 +197,14 @@ def describe_figures(
         if png is None:
             return idx, {"type": "decorative"}, None, False
         section, caption, neighbours = _context_for(parsed.elements, idx, parsed.title)
-        key = hashlib.sha256(png + f"|{vision.name}|{PROMPT_VERSION}".encode()).hexdigest()
-        cache_file = cache_dir / f"{key}.json" if cache_dir else None
-        if cache_file and cache_file.is_file():
+        key = "vision:" + hashlib.sha256(png + f"|{vision.name}|{PROMPT_VERSION}".encode()).hexdigest()
+        if cache is not None:
             try:
-                return idx, json.loads(cache_file.read_text("utf-8")), None, True
-            except Exception:
-                pass
+                hit = cache.get(key)
+                if hit is not None:
+                    return idx, json.loads(hit), None, True
+            except Exception as exc:  # a cache outage must not fail ingestion
+                log.warning("vision cache read failed: %s", exc)
         prompt = (
             f"Document: {parsed.title}\n"
             + (f"Section: {section}\n" if section else "")
@@ -217,8 +217,11 @@ def describe_figures(
             data = _parse_json(vision.describe(png, SYSTEM, prompt))
         except Exception as exc:
             return idx, None, f"{type(exc).__name__}: {str(exc)[:200]}", False
-        if cache_file:
-            cache_file.write_text(json.dumps(data), "utf-8")
+        if cache is not None:
+            try:
+                cache.set(key, json.dumps(data).encode(), cache_ttl_s)
+            except Exception as exc:
+                log.warning("vision cache write failed: %s", exc)
         return idx, data, None, False
 
     with ThreadPoolExecutor(max_workers=max(1, concurrency)) as pool:
@@ -273,10 +276,11 @@ def apply_image_options(
     parsed: ParsedDocument,
     options: IngestionOptions,
     vision: VisionModel | None,
-    cache_dir: Path | None = None,
+    cache: Cache | None = None,
     concurrency: int = 4,
     min_px: int = 64,
     max_px: int = 1600,
+    cache_ttl_s: int | None = None,
 ) -> FigureStats:
     if options.images == "ignore":
         parsed.elements = [_as_paragraph(e) if e.kind == "image" else e for e in parsed.elements if e.kind != "image" or e.text]
@@ -288,6 +292,6 @@ def apply_image_options(
                 parsed.warnings.append("image description requested but no vision model is configured; images kept as attachments")
             parsed.elements = _split_labels(parsed.elements)
             return FigureStats()
-        return describe_figures(parsed, options, vision, cache_dir, concurrency, min_px, max_px)
+        return describe_figures(parsed, options, vision, cache, concurrency, min_px, max_px, cache_ttl_s)
     parsed.elements = _split_labels(parsed.elements)
     return FigureStats()

@@ -6,7 +6,8 @@ import base64
 from abc import ABC, abstractmethod
 
 from cairn.config import Settings
-from cairn.providers.http import ProviderConfigError, post_json, require
+from cairn.connectors.registry import Registry
+from cairn.providers.http import post_json, require
 
 
 class VisionModel(ABC):
@@ -174,19 +175,32 @@ class OllamaVision(VisionModel):
         return data.get("message", {}).get("content", "")
 
 
+class BedrockVision(VisionModel):
+    provider = "bedrock"
+
+    def __init__(self, s: Settings, model: str = "anthropic.claude-3-5-sonnet-20241022-v2:0"):
+        from cairn.providers.bedrock import bedrock_client
+
+        super().__init__(s, model)
+        self.client = bedrock_client(s)
+
+    def describe(self, image_png: bytes, system: str, prompt: str) -> str:
+        from cairn.providers.bedrock import converse
+
+        content = [{"image": {"format": "png", "source": {"bytes": image_png}}}, {"text": prompt}]
+        return converse(self.client, self.model, system, content, self.s.vision_max_tokens, 0)
+
+
+VISION: Registry[VisionModel] = Registry("vision")
+VISION.register("openai", "openai-compatible", "vllm", "litellm", "lmstudio")(lambda s: OpenAIVision(s, s.vision_model or "gpt-4.1-mini"))
+VISION.register("azure", "azure-openai")(lambda s: AzureVision(s, s.vision_model))
+VISION.register("anthropic", "claude")(lambda s: AnthropicVision(s, s.vision_model or "claude-sonnet-4-5"))
+VISION.register("google", "gemini")(lambda s: GoogleVision(s, s.vision_model or "gemini-2.5-flash"))
+VISION.register("ollama")(lambda s: OllamaVision(s, s.vision_model or "qwen2.5vl"))
+VISION.register("bedrock", "aws-bedrock")(lambda s: BedrockVision(s, s.vision_model or "anthropic.claude-3-5-sonnet-20241022-v2:0"))
+
+
 def build_vision(s: Settings) -> VisionModel | None:
-    p = (s.vision_provider or "none").lower()
-    m = s.vision_model
-    if p in ("none", ""):
+    if (s.vision_provider or "none").lower() in ("none", ""):
         return None
-    if p in ("openai", "openai-compatible", "vllm"):
-        return OpenAIVision(s, m or "gpt-4.1-mini")
-    if p in ("azure", "azure-openai"):
-        return AzureVision(s, m)
-    if p in ("anthropic", "claude"):
-        return AnthropicVision(s, m or "claude-sonnet-4-5")
-    if p in ("google", "gemini"):
-        return GoogleVision(s, m or "gemini-2.5-flash")
-    if p == "ollama":
-        return OllamaVision(s, m or "qwen2.5vl")
-    raise ProviderConfigError(f"Unknown vision provider '{s.vision_provider}'")
+    return VISION.create(s.vision_provider, s)

@@ -1,11 +1,11 @@
 from __future__ import annotations
 
 import json
-import math
 import re
 from abc import ABC, abstractmethod
 
 from cairn.config import Settings
+from cairn.connectors.registry import Registry
 from cairn.providers.http import ProviderConfigError, post_json, require
 from cairn.providers.llm import LLM
 
@@ -25,40 +25,59 @@ class Reranker(ABC):
         """Return a relevance score in [0, 1] for each document (same order)."""
 
 
-class FastEmbedReranker(Reranker):
-    provider = "fastembed"
+class TEIReranker(Reranker):
+    """Hugging Face Text Embeddings Inference serving a cross-encoder (e.g. BAAI/bge-reranker-base)."""
 
-    def __init__(self, model: str = "Xenova/ms-marco-MiniLM-L-6-v2", cache_dir: str | None = None):
-        super().__init__(model)
-        try:
-            from fastembed.rerank.cross_encoder import TextCrossEncoder
-        except ImportError as exc:
-            raise ProviderConfigError("fastembed is not installed: pip install 'cairn-kb[local]'") from exc
-        self._model = TextCrossEncoder(model_name=model, cache_dir=cache_dir)
+    provider = "tei"
 
-    def score(self, query: str, documents: list[str]) -> list[float]:
-        if not documents:
-            return []
-        return [1 / (1 + math.exp(-float(x))) for x in self._model.rerank(query, documents)]
-
-
-class CohereReranker(Reranker):
-    provider = "cohere"
-
-    def __init__(self, s: Settings, model: str = "rerank-v3.5"):
-        super().__init__(model)
+    def __init__(self, s: Settings, model: str | None = None):
+        super().__init__(model or "tei")
         self.s = s
-        self.api_key = require(s.cohere_api_key, "COHERE_API_KEY", "cohere")
+        self.base_url = require(s.reranker_base_url, "CAIRN_RERANKER_BASE_URL", "tei reranker").rstrip("/")
+        self.headers = {"Authorization": f"Bearer {s.reranker_api_key}"} if s.reranker_api_key else None
 
     def score(self, query: str, documents: list[str]) -> list[float]:
         if not documents:
             return []
         data = post_json(
-            "https://api.cohere.com/v2/rerank",
-            {"model": self.model, "query": query, "documents": documents, "top_n": len(documents)},
-            headers={"Authorization": f"Bearer {self.api_key}"},
+            f"{self.base_url}/rerank",
+            {"query": query, "texts": documents, "truncate": True, "raw_scores": False},
+            headers=self.headers,
             timeout=self.s.http_timeout_s,
-            provider="cohere",
+            provider="tei reranker",
+        )
+        scores = [0.0] * len(documents)
+        for r in data:  # type: ignore[union-attr]
+            scores[r["index"]] = float(r["score"])
+        return scores
+
+
+class CohereReranker(Reranker):
+    """Cohere Rerank v2; ``compatible=True`` targets any server exposing the same API (Infinity, LiteLLM, Jina...)."""
+
+    provider = "cohere"
+
+    def __init__(self, s: Settings, model: str = "rerank-v3.5", compatible: bool = False):
+        super().__init__(model)
+        self.s = s
+        if compatible:
+            self.provider = "cohere-compatible"
+            base = require(s.reranker_base_url, "CAIRN_RERANKER_BASE_URL", "cohere-compatible").rstrip("/")
+            self.url = base if base.endswith("/rerank") else f"{base}/rerank"
+            self.api_key = s.reranker_api_key or ""
+        else:
+            self.url = f"{(s.reranker_base_url or 'https://api.cohere.com/v2').rstrip('/')}/rerank"
+            self.api_key = require(s.reranker_api_key or s.cohere_api_key, "COHERE_API_KEY", "cohere")
+
+    def score(self, query: str, documents: list[str]) -> list[float]:
+        if not documents:
+            return []
+        data = post_json(
+            self.url,
+            {"model": self.model, "query": query, "documents": documents, "top_n": len(documents)},
+            headers={"Authorization": f"Bearer {self.api_key}"} if self.api_key else None,
+            timeout=self.s.http_timeout_s,
+            provider=self.provider,
         )
         scores = [0.0] * len(documents)
         for r in data["results"]:
@@ -117,19 +136,33 @@ class LLMReranker(Reranker):
         return [min(max(float(parsed.get(str(i + 1), 0)), 0.0), 10.0) / 10.0 for i in range(len(documents))]
 
 
+RERANKERS: Registry[Reranker] = Registry("reranker")
+
+
+def _removed(s: Settings, llm: LLM | None) -> Reranker:
+    raise ProviderConfigError(
+        f"in-process rerankers ('{s.reranker_provider}') were removed: run a cross-encoder as a service, e.g. "
+        "CAIRN_RERANKER_PROVIDER=tei with Text Embeddings Inference serving BAAI/bge-reranker-base."
+    )
+
+
+def _llm(s: Settings, llm: LLM | None) -> Reranker:
+    if llm is None:
+        raise ProviderConfigError("reranker 'llm' requires CAIRN_LLM_PROVIDER to be configured")
+    return LLMReranker(llm)
+
+
+RERANKERS.register("tei", "text-embeddings-inference")(lambda s, llm: TEIReranker(s, s.reranker_model))
+RERANKERS.register("cohere")(lambda s, llm: CohereReranker(s, s.reranker_model or "rerank-v3.5"))
+RERANKERS.register("cohere-compatible", "infinity", "litellm", "jina")(
+    lambda s, llm: CohereReranker(s, s.reranker_model or "rerank", compatible=True)
+)
+RERANKERS.register("voyage")(lambda s, llm: VoyageReranker(s, s.reranker_model or "rerank-2.5"))
+RERANKERS.register("llm")(_llm)
+RERANKERS.register("fastembed", "local", "cross-encoder")(_removed)
+
+
 def build_reranker(s: Settings, llm: LLM | None) -> Reranker | None:
-    p = s.reranker_provider.lower()
-    m = s.reranker_model
-    if p in ("none", ""):
+    if (s.reranker_provider or "none").lower() in ("none", ""):
         return None
-    if p in ("fastembed", "local", "cross-encoder"):
-        return FastEmbedReranker(m or "Xenova/ms-marco-MiniLM-L-6-v2", str(s.data_dir / "models"))
-    if p == "cohere":
-        return CohereReranker(s, m or "rerank-v3.5")
-    if p == "voyage":
-        return VoyageReranker(s, m or "rerank-2.5")
-    if p == "llm":
-        if llm is None:
-            raise ProviderConfigError("reranker 'llm' requires CAIRN_LLM_PROVIDER to be configured")
-        return LLMReranker(llm)
-    raise ProviderConfigError(f"Unknown reranker provider '{s.reranker_provider}'")
+    return RERANKERS.create(s.reranker_provider, s, llm)

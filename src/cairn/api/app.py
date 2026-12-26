@@ -7,8 +7,8 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Annotated, Any
 
-from fastapi import BackgroundTasks, Depends, FastAPI, File, Form, Header, HTTPException, Query, Request, UploadFile
-from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
+from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Query, Request, UploadFile
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response
 from pydantic import BaseModel, Field
 
 from cairn import __version__
@@ -120,6 +120,16 @@ def _parse_options(value: str | None) -> dict[str, Any] | None:
     return opts
 
 
+def _submit(svc: RetrievalService, doc: DocumentInfo, keep_title: bool) -> DocumentInfo:
+    try:
+        svc.submit_processing(doc.tenant_id, doc.id, keep_title)
+    except Exception as exc:
+        log.exception("could not queue %s", doc.id)
+        svc.meta.update_document(doc.tenant_id, doc.id, status="failed", error=f"could not queue for processing: {type(exc).__name__}")
+        raise HTTPException(503, "the ingestion queue is unavailable; the document was stored — reprocess it later") from exc
+    return doc
+
+
 # ---------------------------------------------------------------- app factory
 def create_app(service: RetrievalService | None = None, settings: Settings | None = None) -> FastAPI:
     @asynccontextmanager
@@ -127,6 +137,13 @@ def create_app(service: RetrievalService | None = None, settings: Settings | Non
         if getattr(app.state, "service", None) is None:
             app.state.service = RetrievalService(settings or get_settings())
             app.state.owns_service = True
+        svc: RetrievalService = app.state.service
+        if not svc.queue.durable:
+            # In-process queue: jobs did not survive the restart, so pick up interrupted documents.
+            try:
+                svc.recover_stale_jobs(include_pending=True)
+            except Exception:
+                log.exception("could not recover interrupted ingestion jobs")
         yield
         if getattr(app.state, "owns_service", False):
             app.state.service.close()
@@ -174,6 +191,18 @@ def create_app(service: RetrievalService | None = None, settings: Settings | Non
     def healthz(svc: Svc):
         return {"status": "ok", "version": __version__, **svc.info()}
 
+    @app.get("/livez", tags=["system"])
+    def livez():
+        """Liveness: the process is up (no dependency checks)."""
+        return {"status": "ok"}
+
+    @app.get("/readyz", tags=["system"])
+    def readyz(svc: Svc):
+        """Readiness: every connector (metadata DB, vector store, storage, cache, queue) answers."""
+        checks = svc.readiness()
+        ok = all(v == "ok" for v in checks.values())
+        return JSONResponse({"status": "ready" if ok else "unavailable", "checks": checks}, status_code=200 if ok else 503)
+
     @app.get("/v1/me", tags=["system"])
     def me(principal: User):
         return principal.model_dump()
@@ -183,7 +212,6 @@ def create_app(service: RetrievalService | None = None, settings: Settings | Non
     async def upload_document(
         svc: Svc,
         principal: User,
-        background: BackgroundTasks,
         file: Annotated[UploadFile, File()],
         acl: Annotated[str | None, Form(description="Comma list or JSON list: '*', 'group:<g>', 'user:<u>'")] = None,
         title: Annotated[str | None, Form()] = None,
@@ -210,12 +238,16 @@ def create_app(service: RetrievalService | None = None, settings: Settings | Non
             from starlette.concurrency import run_in_threadpool
 
             return await run_in_threadpool(svc.process_document, principal.tenant_id, doc.id, bool(title))
-        background.add_task(svc.process_document, principal.tenant_id, doc.id, bool(title))
-        return doc
+        return _submit(svc, doc, bool(title))
 
     @app.get("/v1/documents", tags=["documents"], response_model=list[DocumentInfo])
-    def list_documents(svc: Svc, principal: User):
-        return svc.list_documents(principal)
+    def list_documents(
+        svc: Svc, principal: User, response: Response,
+        limit: int | None = Query(None, ge=1, le=1000), offset: int = Query(0, ge=0),
+    ):
+        docs = svc.list_documents(principal)
+        response.headers["X-Total-Count"] = str(len(docs))
+        return docs[offset : offset + limit] if limit is not None else docs[offset:]
 
     @app.get("/v1/documents/{doc_id}", tags=["documents"], response_model=DocumentInfo)
     def get_document(svc: Svc, principal: User, doc_id: str):
@@ -231,7 +263,7 @@ def create_app(service: RetrievalService | None = None, settings: Settings | Non
 
     @app.post("/v1/documents/{doc_id}/reprocess", tags=["documents"], status_code=202, response_model=DocumentInfo)
     async def reprocess_document(
-        svc: Svc, principal: User, doc_id: str, background: BackgroundTasks, body: ReprocessIn | None = None,
+        svc: Svc, principal: User, doc_id: str, body: ReprocessIn | None = None,
         wait: Annotated[bool, Query(description="Process synchronously and return the final status")] = False,
     ):
         doc = svc.reprocess_document(principal, doc_id, body.options if body else None)
@@ -239,8 +271,7 @@ def create_app(service: RetrievalService | None = None, settings: Settings | Non
             from starlette.concurrency import run_in_threadpool
 
             return await run_in_threadpool(svc.process_document, principal.tenant_id, doc.id, True)
-        background.add_task(svc.process_document, principal.tenant_id, doc.id, True)
-        return doc
+        return _submit(svc, doc, True)
 
     # ------------------------------------------------------------ ingestion settings
     @app.get("/v1/settings/ingestion", tags=["settings"])
@@ -257,7 +288,8 @@ def create_app(service: RetrievalService | None = None, settings: Settings | Non
 
     @app.get("/v1/documents/{doc_id}/images/{ref}", tags=["documents"])
     def document_image(svc: Svc, principal: User, doc_id: str, ref: str):
-        return FileResponse(svc.document_image_path(principal, doc_id, ref))
+        data, media_type = svc.document_image(principal, doc_id, ref)
+        return Response(data, media_type=media_type, headers={"Cache-Control": "private, max-age=3600"})
 
     @app.get("/v1/chunks/{chunk_id}", tags=["retrieval"])
     def chunk_context(svc: Svc, principal: User, chunk_id: str, window: int = Query(1, ge=0, le=5)):

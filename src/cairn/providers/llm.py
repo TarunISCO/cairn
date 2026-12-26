@@ -3,7 +3,8 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 
 from cairn.config import Settings
-from cairn.providers.http import ProviderConfigError, post_json, require
+from cairn.connectors.registry import Registry
+from cairn.providers.http import post_json, require
 
 
 class LLM(ABC):
@@ -22,13 +23,19 @@ class LLM(ABC):
 
 
 class OpenAILLM(LLM):
-    """OpenAI Chat Completions; works with any OpenAI-compatible server via CAIRN_OPENAI_BASE_URL."""
+    """OpenAI Chat Completions; with ``compatible=True`` any OpenAI-compatible server (LiteLLM, vLLM, TGI, LM Studio...)."""
 
     provider = "openai"
 
-    def __init__(self, s: Settings, model: str = "gpt-4.1-mini"):
+    def __init__(self, s: Settings, model: str = "gpt-4.1-mini", compatible: bool = False):
         super().__init__(s, model)
-        self.api_key = require(s.openai_api_key, "OPENAI_API_KEY", "openai")
+        if compatible:
+            self.provider = "openai-compatible"
+            self.base_url = require(s.llm_base_url, "CAIRN_LLM_BASE_URL", "openai-compatible").rstrip("/")
+            self.api_key = s.llm_api_key or ""
+        else:
+            self.base_url = (s.llm_base_url or s.openai_base_url).rstrip("/")
+            self.api_key = require(s.llm_api_key or s.openai_api_key, "OPENAI_API_KEY", "openai")
 
     def _payload(self, system: str, user: str, max_tokens: int | None) -> dict:
         payload: dict = {
@@ -42,11 +49,11 @@ class OpenAILLM(LLM):
     def complete(self, system: str, user: str, max_tokens: int | None = None) -> str:
         payload = self._payload(system, user, max_tokens) | {"model": self.model}
         data = post_json(
-            f"{self.s.openai_base_url.rstrip('/')}/chat/completions",
+            f"{self.base_url}/chat/completions",
             payload,
-            headers={"Authorization": f"Bearer {self.api_key}"},
+            headers={"Authorization": f"Bearer {self.api_key}"} if self.api_key else None,
             timeout=self.s.http_timeout_s,
-            provider="openai",
+            provider=self.provider,
         )
         return data["choices"][0]["message"].get("content") or ""
 
@@ -149,19 +156,36 @@ class OllamaLLM(LLM):
         return data.get("message", {}).get("content", "")
 
 
+class BedrockLLM(LLM):
+    """Amazon Bedrock Converse API (Claude, Llama, Mistral, Nova, Command... — one request shape for all)."""
+
+    provider = "bedrock"
+
+    def __init__(self, s: Settings, model: str = "anthropic.claude-3-5-haiku-20241022-v1:0"):
+        from cairn.providers.bedrock import bedrock_client
+
+        super().__init__(s, model)
+        self.client = bedrock_client(s)
+
+    def complete(self, system: str, user: str, max_tokens: int | None = None) -> str:
+        from cairn.providers.bedrock import converse
+
+        return converse(self.client, self.model, system, [{"text": user}], max_tokens or self.s.llm_max_tokens, self.s.llm_temperature)
+
+
+LLMS: Registry[LLM] = Registry("llm")
+LLMS.register("openai")(lambda s: OpenAILLM(s, s.llm_model or "gpt-4.1-mini"))
+LLMS.register("openai-compatible", "litellm", "vllm", "tgi", "lmstudio")(
+    lambda s: OpenAILLM(s, require(s.llm_model, "CAIRN_LLM_MODEL", s.llm_provider), compatible=True)
+)
+LLMS.register("azure", "azure-openai")(lambda s: AzureOpenAILLM(s, s.llm_model))
+LLMS.register("anthropic", "claude")(lambda s: AnthropicLLM(s, s.llm_model or "claude-sonnet-4-5"))
+LLMS.register("google", "gemini")(lambda s: GoogleLLM(s, s.llm_model or "gemini-2.5-flash"))
+LLMS.register("ollama")(lambda s: OllamaLLM(s, s.llm_model or "llama3.1"))
+LLMS.register("bedrock", "aws-bedrock")(lambda s: BedrockLLM(s, s.llm_model or "anthropic.claude-3-5-haiku-20241022-v1:0"))
+
+
 def build_llm(s: Settings) -> LLM | None:
-    p = s.llm_provider.lower()
-    m = s.llm_model
-    if p in ("none", ""):
+    if (s.llm_provider or "none").lower() in ("none", ""):
         return None
-    if p == "openai":
-        return OpenAILLM(s, m or "gpt-4.1-mini")
-    if p in ("azure", "azure-openai"):
-        return AzureOpenAILLM(s, m)
-    if p in ("anthropic", "claude"):
-        return AnthropicLLM(s, m or "claude-sonnet-4-5")
-    if p in ("google", "gemini"):
-        return GoogleLLM(s, m or "gemini-2.5-flash")
-    if p == "ollama":
-        return OllamaLLM(s, m or "llama3.1")
-    raise ProviderConfigError(f"Unknown LLM provider '{s.llm_provider}'")
+    return LLMS.create(s.llm_provider, s)

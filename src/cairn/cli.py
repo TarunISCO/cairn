@@ -32,6 +32,37 @@ def cmd_serve(args: argparse.Namespace, s: Settings) -> None:
     uvicorn.run(create_app(settings=s), host=args.host, port=args.port, log_level="info")
 
 
+def cmd_worker(args: argparse.Namespace, s: Settings) -> None:
+    import signal
+    import threading
+
+    svc = _service(s)
+    if not svc.queue.durable:
+        raise SystemExit("`cairn worker` needs a broker queue: set CAIRN_QUEUE_PROVIDER to redis, sqs or azure-servicebus")
+    stop = threading.Event()
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        signal.signal(sig, lambda *_: stop.set())
+    try:
+        svc.run_worker(stop, args.concurrency)
+    finally:
+        svc.close()
+
+
+def cmd_migrate(args: argparse.Namespace, s: Settings) -> None:
+    from cairn.connectors import build_metadata_store
+
+    meta = build_metadata_store(s)  # creates / upgrades the schema
+    meta.close()
+    print("metadata schema is up to date")
+
+
+def cmd_requeue(args: argparse.Namespace, s: Settings) -> None:
+    svc = _service(s)
+    n = svc.recover_stale_jobs(include_pending=args.pending)
+    print(f"re-queued {n} documents")
+    svc.close()
+
+
 def cmd_tenant_create(args: argparse.Namespace, s: Settings) -> None:
     svc = _service(s)
     if svc.meta.get_tenant_by_name(args.name):
@@ -122,12 +153,13 @@ def cmd_demo(args: argparse.Namespace, s: Settings) -> None:
     _print_eval(result)
 
     keys_file = s.data_dir / "demo_keys.json"
+    keys_file.parent.mkdir(parents=True, exist_ok=True)
     keys_file.write_text(json.dumps({"tenant": tenant, "keys": keys}, indent=2), encoding="utf-8")
     print(f"\nTenant: {tenant['name']} ({tenant['id']})")
     print(f"API keys written to {keys_file} (keep private). Users:")
     for u in [{"user_id": "admin", "groups": [], "role": "admin"}, *DEMO_USERS]:
         print(f"  {u['user_id']:<16} role={u['role']:<8} groups={','.join(u['groups']) or '-'}")
-    print("\nNext: `cairn serve` and open http://localhost:8000/ui")
+    print("\nNext: `cairn serve` and open http://localhost:8010/ui")
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -138,8 +170,19 @@ def main(argv: list[str] | None = None) -> None:
 
     sp = sub.add_parser("serve", help="run the REST API + web UI")
     sp.add_argument("--host", default="127.0.0.1")
-    sp.add_argument("--port", type=int, default=8000)
+    sp.add_argument("--port", type=int, default=8010)
     sp.set_defaults(fn=cmd_serve)
+
+    sp = sub.add_parser("worker", help="consume ingestion jobs from the queue (redis / sqs / azure-servicebus)")
+    sp.add_argument("--concurrency", type=int, help="consumer threads (default CAIRN_WORKER_CONCURRENCY)")
+    sp.set_defaults(fn=cmd_worker)
+
+    sp = sub.add_parser("migrate", help="create / upgrade the metadata database schema")
+    sp.set_defaults(fn=cmd_migrate)
+
+    sp = sub.add_parser("requeue", help="re-queue documents whose ingestion job was lost")
+    sp.add_argument("--pending", action="store_true", help="also re-queue every 'pending' document")
+    sp.set_defaults(fn=cmd_requeue)
 
     sp = sub.add_parser("mcp", help="run the MCP server (uses CAIRN_API_URL / CAIRN_API_KEY)")
     sp.add_argument("--transport", choices=["stdio", "streamable-http"], default="stdio")
@@ -159,7 +202,7 @@ def main(argv: list[str] | None = None) -> None:
     sp.add_argument("--name")
     sp.set_defaults(fn=cmd_key_create)
 
-    sp = sub.add_parser("ingest", help="ingest files/folders directly (API server must not hold an embedded index)")
+    sp = sub.add_parser("ingest", help="ingest files/folders directly through the configured connectors")
     sp.add_argument("--tenant", required=True)
     sp.add_argument("--acl", default="*", help="comma list, e.g. group:biomed,user:alice")
     sp.add_argument("--external-id-from-name", action="store_true", help="use file stem as external id (enables re-sync)")

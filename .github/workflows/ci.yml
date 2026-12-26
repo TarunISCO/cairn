@@ -6,16 +6,48 @@ on:
   pull_request:
 
 jobs:
-  test:
+  lint:
     runs-on: ubuntu-latest
-    strategy:
-      matrix:
-        python-version: ["3.11", "3.12", "3.13"]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
+          python-version: "3.13"
+      - run: pip install "ruff>=0.6"
+      - run: ruff check src tests --select F,E9
+
+  test:
+    # Integration tests: every backend runs in its own container (docker-compose.test.yml) and is reached through
+    # the same connectors as production. The core profile covers Postgres+pgvector, Qdrant, MinIO, Valkey and a
+    # mock OpenAI-compatible model server; tests for the optional `full` profile services are skipped.
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Start test infrastructure
+        run: docker compose -f docker-compose.test.yml up -d --build --wait
+      - uses: actions/setup-python@v5
+        with:
           python-version: ${{ matrix.python-version }}
           cache: pip
-      - run: pip install -e ".[mcp,dev]"
-      - run: python -m pytest -q
+      - run: pip install -e ".[all]"
+      - run: python -m pytest -q -rs
+      - name: Infrastructure logs on failure
+        if: failure()
+        run: docker compose -f docker-compose.test.yml logs --tail 200
+      - if: always()
+        run: docker compose -f docker-compose.test.yml down -v
+
+  image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t cairn:ci .
+      - name: Image smoke test (runs as non-root, CLI and connectors import)
+        run: |
+          test "$(docker run --rm cairn:ci id -u)" != "0"
+          docker run --rm cairn:ci cairn --help
+          docker run --rm cairn:ci python -c "import cairn.api.app, cairn.connectors.vector.qdrant, cairn.connectors.vector.pgvector, cairn.connectors.vector.opensearch"

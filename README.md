@@ -8,13 +8,22 @@ Upload documents, and every application, copilot or AI agent gets **cited, acces
 It isn't another RAG framework. It's the infrastructure you run for a customer: ingestion, structure-preserving indexing, hybrid search, reranking, citations, ACLs, evaluation and quality monitoring, all in one deployable service.
 
 ```
-            ┌──────────── ingestion ────────────┐        ┌──────── retrieval ─────────┐
- PDF/DOCX ─▶│ parse (headings, pages, tables,   │        │ dense ┐                    │
- HTML/MD    │ images, header/footer removal) ─▶ │──────▶ │ BM25  ┴─ RRF ─▶ rerank ─▶ │──▶ REST /v1/search, /v1/answer
-            │ structure-aware chunks + context  │ Qdrant │  ACL + tenant filter       │──▶ MCP tools (Claude, Copilot…)
-            └───────────────────────────────────┘        └────────────────────────────┘──▶ Web UI
-            SQLite: tenants · API keys · documents · query log · feedback · eval runs ──▶ /v1/metrics, /v1/eval
+ upload ─▶ api ─▶ queue ─▶ worker(s): parse (headings, pages, tables, images, charts) ─▶ structure-aware chunks
+                                      │ embed                                              │
+                                      ▼                                                    ▼
+ REST / MCP / UI ◀── api: dense + BM25 ─ RRF ─▶ rerank ─▶ ACL + tenant filter ◀── vector store
+                                                                                      
+ ┌─────────── every dependency is a connector (swap by configuration) ───────────┐
+ │ metadata DB   Postgres · MySQL · SQL Server · Oracle                          │
+ │ vector store  Qdrant · pgvector · OpenSearch                                  │
+ │ object store  S3 · MinIO · R2 · GCS · Azure Blob · mounted volume             │
+ │ cache         Redis · Valkey · ElastiCache · Azure Cache                      │
+ │ queue         Redis Streams · SQS · Azure Service Bus                         │
+ │ models        TEI · OpenAI(-compatible) · Azure · Bedrock · Anthropic · …     │
+ └───────────────────────────────────────────────────────────────────────────────┘
 ```
+
+The `api` and `worker` containers are stateless: they hold no database, index or files, only an optional in-process cache. You scale them horizontally and point them at managed services.
 
 ## Features
 
@@ -23,54 +32,73 @@ It isn't another RAG framework. It's the infrastructure you run for a customer: 
 | Ingestion | PDF (font-based headings, `find_tables` → Markdown, figures, repeated header/footer removal), DOCX (styles, tables, images, page breaks), HTML (nav/footer stripped), Markdown and TXT. Re-uploading with the same `external_id` replaces in place; unchanged content is never re-embedded. |
 | Chunking | Chunks never cross sections. Tables are split by rows with the header repeated. Each chunk carries `Title > Section > Subsection` context and page range. Passage size presets: `small`, `standard`, `large`. |
 | Images & charts | Per-upload choice: ignore images, attach them to results, or **transcribe with AI**. A vision model (OpenAI, Azure, Anthropic, Gemini, Ollama or any OpenAI-compatible server) turns charts, diagrams and photos into searchable text, including data tables for charts, placed where the image appears before chunking. Charts drawn as PDF vector graphics (no embedded image) are detected, rendered with their axis labels and legend, and transcribed too. Logos are recorded as document metadata (`detected_brands`, filterable as `brands`) instead of polluting the text; decorative repeats are filtered. Results are cached per image and model. Hits that contain generated text are labelled `generated_by`. |
-| Indexing | Qdrant with named dense and sparse (BM25, IDF) vectors in one collection per embedding model. Error codes and part numbers such as `E-203`/`E203`/`MX-2210` are tokenized so they match exactly. |
+| Indexing | Dense and sparse (BM25) indexes in one collection per embedding model, on Qdrant, pgvector (Postgres full-text for the lexical leg) or OpenSearch. Error codes and part numbers such as `E-203`/`E203`/`MX-2210` are tokenized so they match exactly. |
+| Ingestion pipeline | The API stores the original in object storage and enqueues a job. `cairn worker` processes consume the queue with retries, a visibility timeout and a dead-letter path, so ingestion survives restarts and scales independently. `cairn requeue --pending` recovers lost jobs. |
 | Retrieval | `dense`, `sparse` or `hybrid` (RRF fusion), plus an optional cross-encoder or API reranker. Metadata and document filters. |
 | Answers | Grounded generation with `[n]` citations that map to hits, and abstention (`INSUFFICIENT_EVIDENCE`, empty results or low score). Without an LLM, answers are extractive. |
 | Citations | Document, page range, section path, chunk id, and image links for figures. |
 | Security | Multi-tenant (hard tenant filter in every query). Document ACLs (`*`, `group:x`, `user:y`) are enforced **inside the vector query**. Roles are admin, writer, reader and service. Service keys act **on behalf of** end users (`X-Cairn-User`/`X-Cairn-Groups`). API keys are stored hashed. ACL changes apply instantly without re-indexing. |
 | Quality | Eval harness (hit@k, recall@k, MRR, nDCG) comparing configurations, with run history and automatic regression detection (`--fail-on-regression` for CI). Live monitoring covers p50/p95 latency, zero-result rate, abstain rate, user feedback and **content gaps**. |
-| Providers | Embeddings: fastembed (local), sentence-transformers, OpenAI (and OpenAI-compatible), Azure OpenAI, Google Gemini, Voyage, Cohere, Ollama. LLM: OpenAI, Azure, Anthropic, Google, Ollama. Rerank: fastembed cross-encoder, Cohere, Voyage, or LLM-based. |
+| Model connectors | Embeddings: Hugging Face TEI, OpenAI and OpenAI-compatible servers (vLLM, LiteLLM, Infinity, LM Studio), Azure OpenAI, AWS Bedrock, Google Gemini, Voyage, Cohere, Ollama. LLM and vision: OpenAI(-compatible), LiteLLM, Azure, Bedrock, Anthropic, Google, Ollama. Rerank: TEI, Cohere and Cohere-compatible (Infinity, LiteLLM, Jina), Voyage, or LLM-based. |
 | Interfaces | REST API (OpenAPI at `/docs`), MCP server (stdio or streamable HTTP), a single-page web UI at `/ui`, and a CLI. |
 
-## Quickstart (local, no API keys needed)
+## Quickstart (Docker, no API keys needed)
 
 ```powershell
 git clone https://github.com/TarunISCO/cairn.git
 cd cairn
-python -m venv .venv
-.\.venv\Scripts\pip install -e ".[local,mcp,dev]"
-.\.venv\Scripts\cairn demo                     # sample medical-equipment corpus + tenant + keys + eval
-.\.venv\Scripts\cairn serve                    # http://localhost:8000/ui  (OpenAPI: /docs)
+copy .env.example .env               # optional: set CAIRN_ADMIN_API_KEY, model providers, passwords
+docker compose up -d --build --wait  # http://localhost:8010/ui  (OpenAPI: /docs, readiness: /readyz)
+docker compose exec -e CAIRN_DATA_DIR=/tmp/cairn api cairn demo
+docker compose cp api:/tmp/cairn/demo_keys.json data/demo_keys.json
 ```
 
-`cairn demo` generates five fictional documents: an infusion-pump service manual (PDF), a patient-monitor guide (DOCX), a ventilator bulletin (HTML), a clinical quick reference and a confidential recall notice (Markdown). Each has a different ACL. The demo then creates a tenant with six users and runs a 19-query evaluation. Keys are written to `data/demo_keys.json`. Paste one into the UI to see how results change per user. For example, `nora.nurse` (group clinical) only sees the quick reference, while `quinn.quality` can see the recall notice.
+The stack runs these containers:
 
-Results on the demo set (local `bge-small` embeddings with the MiniLM cross-encoder, k=5):
+| Service | Role | Replace in production with |
+|---|---|---|
+| `api` | REST API, MCP-over-HTTP target and web UI (stateless) | scale horizontally behind a load balancer |
+| `worker` | consumes ingestion jobs (stateless) | scale horizontally |
+| `migrate` | one-shot schema migration (`cairn migrate`) | a deployment job |
+| `postgres` | metadata (tenants, keys, documents, query log, evals) | RDS, Azure Database, Cloud SQL, or MySQL / SQL Server / Oracle |
+| `qdrant` | vector index | Qdrant Cloud, pgvector, OpenSearch |
+| `minio` | originals and extracted images | S3, Azure Blob, R2, GCS |
+| `valkey` | cache and ingestion queue | ElastiCache, Azure Cache, or SQS / Service Bus for the queue |
+| `tei-embed`, `tei-rerank` | `bge-small-en-v1.5` embeddings and the `bge-reranker-base` cross-encoder | any embedding or rerank connector |
+
+The CPU reranker needs about 5 GB of RAM (`--max-batch-tokens` bounds it). Set `CAIRN_RERANKER_PROVIDER=none` on small machines.
+
+`cairn demo` generates five fictional documents: an infusion-pump service manual (PDF), a patient-monitor guide (DOCX), a ventilator bulletin (HTML), a clinical quick reference and a confidential recall notice (Markdown). Each has a different ACL. The demo then creates a tenant with six users and runs a 19-query evaluation. Paste a key from `data/demo_keys.json` into the UI to see how results change per user. For example, `nora.nurse` (group clinical) only sees the quick reference, while `quinn.quality` can see the recall notice.
+
+Results on the demo set with the bundled TEI models (k=5):
 
 | config | hit@5 | recall@5 | MRR | nDCG@5 |
 |---|---|---|---|---|
-| dense | 0.947 | 0.947 | 0.803 | 0.840 |
+| dense | 0.947 | 0.947 | 0.789 | 0.829 |
 | sparse | 1.000 | 1.000 | 0.807 | 0.856 |
-| hybrid | 1.000 | 1.000 | 0.774 | 0.832 |
-| hybrid + rerank | 1.000 | 1.000 | **0.877** | **0.908** |
+| hybrid | 1.000 | 1.000 | 0.800 | 0.851 |
+| hybrid + rerank | 1.000 | 1.000 | **0.921** | **0.942** |
 
-Set `CAIRN_EMBEDDING_PROVIDER=hash` for an instant, dependency-free (low-quality) embedder used by tests.
-
-## Docker
+Provision a customer through the platform admin API (requires `CAIRN_ADMIN_API_KEY`):
 
 ```bash
-cp .env.example .env          # pick providers, set CAIRN_ADMIN_API_KEY
-docker compose up -d --build  # Qdrant server + API on :8000
-```
-
-Provision a customer through the platform admin API:
-
-```bash
-curl -X POST localhost:8000/v1/admin/tenants -H "X-Admin-Key: $CAIRN_ADMIN_API_KEY" \
+curl -X POST localhost:8010/v1/admin/tenants -H "X-Admin-Key: $CAIRN_ADMIN_API_KEY" \
      -H "Content-Type: application/json" -d '{"name": "acme-medical"}'      # → admin_api_key
 ```
 
-> Embedded Qdrant (`CAIRN_QDRANT_URL` unset) locks its folder to one process, so stop `cairn serve` before running `cairn ingest`/`cairn eval`, or use a Qdrant server.
+### Running without Docker
+
+Install the package and point it at your services with `CAIRN_*` variables (see [.env.example](.env.example)):
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\pip install -e ".[all]"   # extras: mysql, mssql, oracle, aws, azure, mcp, dev
+.\.venv\Scripts\cairn migrate
+.\.venv\Scripts\cairn serve               # API + UI on :8010
+.\.venv\Scripts\cairn worker              # one or more, on any host
+```
+
+`CAIRN_QUEUE_PROVIDER=inline` processes uploads inside the API process and is meant for development only. `cairn worker` refuses to start with it.
 
 ## REST API (summary)
 
@@ -92,7 +120,7 @@ Authenticate with `X-API-Key: cairn_…` or `Authorization: Bearer cairn_…`.
 | POST/GET | `/v1/admin/tenants`, POST `/v1/admin/tenants/{id}/api-keys` | platform operator (`X-Admin-Key`) |
 
 ```bash
-curl -s localhost:8000/v1/search -H "X-API-Key: $KEY" -H "Content-Type: application/json" \
+curl -s localhost:8010/v1/search -H "X-API-Key: $KEY" -H "Content-Type: application/json" \
      -d '{"query": "pump keeps alarming downstream occlusion but tubing looks fine", "top_k": 3}'
 ```
 
@@ -110,7 +138,7 @@ Options resolve in this order: system defaults (`CAIRN_INGESTION_DEFAULTS`), the
 | `chunk_preset` | `small`, `standard`, `large` | `standard` |
 
 ```bash
-curl -s "localhost:8000/v1/documents?wait=true" -H "X-API-Key: $KEY" \
+curl -s "localhost:8010/v1/documents?wait=true" -H "X-API-Key: $KEY" \
      -F file=@manual.pdf -F 'options={"images": "describe", "chunk_preset": "small"}'
 ```
 
@@ -133,7 +161,7 @@ Example Claude Desktop config (`claude_desktop_config.json`); VS Code `mcp.json`
       "command": "<path-to-cairn>/.venv/Scripts/cairn",
       "args": ["mcp"],
       "env": {
-        "CAIRN_API_URL": "http://localhost:8000",
+        "CAIRN_API_URL": "http://localhost:8010",
         "CAIRN_API_KEY": "cairn_… (reader key, or a service key + CAIRN_MCP_USER/CAIRN_MCP_GROUPS)"
       }
     }
@@ -146,7 +174,7 @@ For a shared gateway, use `cairn mcp --transport streamable-http --port 8765`.
 ## Access-control model
 
 - Each document has an ACL list. `*` means everyone in the tenant, `group:<name>` matches a group of the caller, and `user:<id>` matches a specific user. Bare names are treated as groups.
-- A caller's tokens are `*`, `user:<id>` and `group:<g>` for each group. The search filter is `tenant_id == caller.tenant AND acl ∈ tokens`, applied by Qdrant **before** ranking, so restricted text never reaches rerankers or LLMs.
+- A caller's tokens are `*`, `user:<id>` and `group:<g>` for each group. The search filter is `tenant_id == caller.tenant AND acl ∈ tokens`, applied inside the vector-store query (Qdrant, pgvector or OpenSearch) **before** ranking, so restricted text never reaches rerankers or LLMs.
 - Tenant `admin` keys bypass ACLs within their tenant. `service` keys are meant for integrations: they must pass `X-Cairn-User` (and optionally `X-Cairn-Groups`) and then act as that reader. This lets a customer's SSO-backed application or copilot enforce its own users' rights.
 
 ## Evaluation and monitoring
@@ -159,33 +187,55 @@ A dataset is `{"dataset_name", "k", "cases": [{"query", "relevant": [{"doc", "pa
 
 ## Configuration
 
-See [.env.example](.env.example). Key variables:
+See [.env.example](.env.example) for every variable. The `readyz` endpoint checks each connector (`metadata`, `vector`, `storage`, `cache`, `queue`).
 
-- `CAIRN_EMBEDDING_PROVIDER`, `CAIRN_EMBEDDING_MODEL`: one Qdrant collection per model, so switching models never mixes vectors. Re-ingest to migrate.
-- `CAIRN_RERANKER_PROVIDER`
-- `CAIRN_LLM_PROVIDER`, `CAIRN_LLM_MODEL`
-- `CAIRN_VISION_PROVIDER`, `CAIRN_VISION_MODEL`, `CAIRN_VISION_BASE_URL`: enables image and chart transcription. Examples: `openai` with `gpt-4o-mini`, or a local `ollama` with `qwen2.5vl`.
-- `CAIRN_INGESTION_DEFAULTS`: JSON default processing options
-- `CAIRN_ANSWER_MIN_SCORE`
-- `CAIRN_QDRANT_URL`
-- `CAIRN_CHUNK_MAX_WORDS`
+| Dependency | Setting | Built-in connectors |
+|---|---|---|
+| Metadata DB | `CAIRN_DATABASE_URL` (SQLAlchemy URL) | `postgresql+psycopg`, `mysql+pymysql`, `mssql+pyodbc`, `oracle+oracledb` |
+| Vector store | `CAIRN_VECTOR_PROVIDER` | `qdrant`, `pgvector`, `opensearch` |
+| Object storage | `CAIRN_STORAGE_PROVIDER` | `s3` (AWS, MinIO, R2, GCS interop), `azure`, `local` (mounted volume or NFS) |
+| Cache | `CAIRN_CACHE_PROVIDER` | `redis` (Redis, Valkey, ElastiCache, Azure Cache), `memory` |
+| Ingestion queue | `CAIRN_QUEUE_PROVIDER` | `redis` (Streams), `sqs`, `azure-servicebus`, `inline` (dev) |
+| Embeddings | `CAIRN_EMBEDDING_PROVIDER` | `tei`, `openai`, `openai-compatible`, `litellm`, `azure`, `bedrock`, `google`, `voyage`, `cohere`, `ollama` |
+| Reranker | `CAIRN_RERANKER_PROVIDER` | `tei`, `cohere`, `cohere-compatible`, `voyage`, `llm`, `none` |
+| Answer LLM | `CAIRN_LLM_PROVIDER` | `openai`, `openai-compatible`, `litellm`, `azure`, `bedrock`, `anthropic`, `google`, `ollama`, `none` (extractive) |
+| Vision | `CAIRN_VISION_PROVIDER` | same as the answer LLM; enables image and chart transcription |
 
-Default model names can be overridden when providers release new versions.
+Each model connector also accepts `*_MODEL`, `*_BASE_URL` and `*_API_KEY`. Vectors are stored in one collection per embedding model, so switching models never mixes vectors; re-ingest to migrate. Other useful settings: `CAIRN_INGESTION_DEFAULTS` (JSON processing options), `CAIRN_ANSWER_MIN_SCORE`, `CAIRN_CHUNK_MAX_WORDS`, `CAIRN_WORKER_CONCURRENCY` and `CAIRN_QUEUE_MAX_ATTEMPTS`.
+
+### Adding a connector
+
+Any package can add a backend without changing Cairn by declaring an entry point in the matching group (`cairn.metadata`, `cairn.vector`, `cairn.storage`, `cairn.cache`, `cairn.queue`, `cairn.embeddings`, `cairn.llm`, `cairn.reranker` or `cairn.vision`):
+
+```toml
+[project.entry-points."cairn.vector"]
+milvus = "cairn_milvus:MilvusStore"   # factory (settings, **kwargs) -> connector
+```
+
+Then set `CAIRN_VECTOR_PROVIDER=milvus`. The interfaces live in `src/cairn/connectors` and `src/cairn/providers`, and `tests/test_connectors.py` is the conformance suite to run against a new backend.
 
 ## Development
 
+Tests run against real infrastructure in separate containers, reached through the same connectors as production:
+
 ```powershell
-.\.venv\Scripts\python -m pytest -q    # hash embedder + in-memory Qdrant; no network needed
+.\.venv\Scripts\pip install -e ".[all]"
+docker compose -f docker-compose.test.yml up -d --wait                  # core: Postgres+pgvector, Qdrant, MinIO, Valkey, mock models
+docker compose -f docker-compose.test.yml --profile full up -d --wait   # optional: MySQL, OpenSearch, Azurite, ElasticMQ, Service Bus, TEI, LiteLLM
+.\.venv\Scripts\python -m pytest -q
+docker compose -f docker-compose.test.yml --profile full down -v
 ```
 
-Layout: `src/cairn/ingestion` (parsers, chunker), `index` (Qdrant and BM25), `providers` (embeddings, LLMs, rerankers), `service.py` (orchestration and ACLs), `api` (FastAPI and UI), `mcp_server.py`, `evaluation.py`, `metadata.py` (SQLite) and `cli.py`.
+The suite stops early if a core service is unreachable. Tests for `full`-profile services are skipped when those containers aren't running. Each test gets its own database, collection prefix, bucket prefix and cache namespace. Service URLs can be overridden with `CAIRN_TEST_*` variables, for example to run the suite against a staging cluster.
+
+Layout: `src/cairn/connectors` (metadata, vector, storage, cache and queue connectors and the plugin registry), `providers` (embedding, LLM, rerank and vision connectors), `ingestion` (parsers, chunker), `service.py` (orchestration and ACLs), `api` (FastAPI and UI), `mcp_server.py`, `evaluation.py` and `cli.py`.
 
 ## Current limitations and roadmap
 
 - Scanned PDFs: there is no bundled OCR. Pages without a text layer produce a warning; Tesseract via PyMuPDF is used only if installed.
 - AI transcription covers embedded images and vector-drawn PDF charts. Vector detection is heuristic: very dense technical drawings spanning most of a page are skipped. PPTX, XLSX/CSV and a Docling layout backend are next on the roadmap.
-- Background ingestion uses in-process tasks. For large volumes, move it to a queue (Celery/Arq) with separate workers.
-- SQLite metadata suits a single node. Use Postgres for HA deployments.
+- Background ingestion runs on a durable queue (Redis Streams, SQS or Service Bus) with separate `cairn worker` processes. Per-tenant fair scheduling and priority lanes are not implemented yet.
+- Schema migrations are created idempotently by `cairn migrate`. Versioned migrations (Alembic) are planned before the first schema change after release.
 - Identity comes from API keys plus on-behalf-of headers. Next steps are OIDC/SAML group sync and SharePoint/Confluence/Drive connectors with ACL mirroring.
 - Usage metering for billing (documents, pages, queries per tenant) can be derived from `documents` and `query_log`.
 
